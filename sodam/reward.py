@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import random
 import time
 
 from .db import count_filter, register_schema
@@ -145,6 +146,73 @@ register_setting("reward_cumul_each", 10000, "통합 채팅 보너스 — 몇 �
 register_setting("reward_cumul_points", 5000, "통합 채팅 보너스 — 포인트", range_=(0, 10_000_000))
 register_setting("reward_week_min", 1000, "상점 이용 — 주간 최소 채팅", range_=(0, 1_000_000))
 register_setting("reward_min_cashout", 9000, "최소 환전 포인트", range_=(0, 100_000_000))
+# 🎁 실시간 랜덤 포인트 (채팅 치다가 가중치 랜덤으로 뜸, 2026-11-29 뉴월드 쥐 '랜덤으로 50포씩')
+register_setting("reward_random_on", False, "🎁 랜덤 채팅 포인트 켜기")
+register_setting("reward_random_pct", 2, "랜덤 포인트 — 채팅당 당첨 확률(%)", range_=(0, 100))
+register_setting("reward_random_points", 50, "랜덤 포인트 — 당첨 금액", range_=(0, 10_000_000))
+register_setting("reward_random_table", json.dumps([[50, 100]], ensure_ascii=False),
+                 "랜덤 포인트 금액·가중치 (포인트:가중치, 고급)", validator=lambda v: valid_weights(v))
+register_setting("reward_random_gap", 10, "랜덤 포인트 — 한 사람 당첨 간격(분)", range_=(0, 1440))
+
+RANDOM_MIN_LEN = 2   # 랜덤 당첨 대상 최소 글자 (공백 뺀 길이, 방 chat_min_chars 와 함께 더 큰 쪽)
+
+
+def valid_weights(v) -> str:
+    pairs = parse_weights(v)
+    if not pairs:
+        raise ValueError("'포인트:가중치' 로 적어 주세요. 예: 50:100 또는 50:80, 100:15, 1000:5")
+    return json.dumps(pairs, ensure_ascii=False)
+
+
+def parse_weights(v) -> list[list[int]]:
+    """저장값(JSON)·입력('50:100, 100:20')·리스트 → [[포인트, 가중치], …] (순서 유지)."""
+    if isinstance(v, (list, tuple)):
+        raw = [list(x) for x in v]
+    else:
+        s = str(v or "").strip()
+        if s.startswith("["):
+            try:
+                raw = json.loads(s)
+            except (ValueError, TypeError):
+                raw = []
+        else:
+            raw = []
+            for chunk in s.replace("\n", ",").split(","):
+                chunk = chunk.strip()
+                if not chunk:
+                    continue
+                if ":" not in chunk:
+                    raise ValueError("'포인트:가중치' 꼴로 적어 주세요 (예: 50:100)")
+                a, b = chunk.split(":", 1)
+                raw.append([a.strip(), b.strip()])
+    out = []
+    for item in raw:
+        try:
+            amt, wt = int(item[0]), int(item[1])
+        except (ValueError, TypeError, IndexError):
+            raise ValueError("포인트·가중치는 숫자여야 해요 (예: 50:100)")
+        if amt < 1 or wt < 1:
+            raise ValueError("포인트·가중치는 1 이상이어야 해요")
+        out.append([amt, wt])
+    return out
+
+
+def pick_weighted(table: list, rng=None) -> int:
+    """가중치 랜덤 추첨 — 각 [포인트, 가중치] 에서 가중치 비율로 포인트 하나 고름."""
+    rng = rng or random
+    amts = [a for a, _ in table]
+    wts = [max(1, w) for _, w in table]
+    if not amts:
+        return 0
+    return int(rng.choices(amts, weights=wts, k=1)[0])
+
+
+def random_amount(s: dict, rng=None) -> int:
+    """당첨 금액 — 기본은 버튼 금액(reward_random_points). 가중치 표가 여러 개면(고급) 가중치 랜덤으로 덮음."""
+    table = parse_weights(s.get("reward_random_table"))
+    if len(table) > 1:
+        return pick_weighted(table, rng)
+    return int(s.get("reward_random_points") or 0)
 
 
 async def cfg(db, chat_id: int) -> dict:

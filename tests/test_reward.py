@@ -222,5 +222,93 @@ async def admin_give_and_take_commands():
     assert await reward.balance(db, ROOM, A.id) == 3000
 
 
+# ── 🎁 실시간 랜덤 포인트 ──────────────────────────────────
+def _rmsg(user, text, mid=9):
+    return SimpleNamespace(chat_id=ROOM, from_user=user, text=text, caption=None, message_id=mid)
+
+
+@test
+def weights_parse_and_pick():
+    import random as _r
+    t = reward.parse_weights("50:80, 100:15, 1000:5")
+    assert t == [[50, 80], [100, 15], [1000, 5]]
+    _r.seed(3)
+    import collections
+    c = collections.Counter(reward.pick_weighted(t, _r) for _ in range(6000))
+    assert c[50] > c[100] > c[1000] and c[1000] > 0, c      # 가중치 비율대로
+    assert reward.pick_weighted([[50, 100]]) == 50          # 한 개면 그것만
+    try:
+        reward.valid_weights("공짜")
+        assert False
+    except ValueError:
+        pass
+
+
+@test
+async def random_drop_awards_and_respects_cooldown():
+    db, svc, bot = await _setup(reward_enabled=True, reward_random_on=True,
+                                reward_random_pct=100, reward_random_gap=10,
+                                reward_random_table=reward.valid_weights("50:100"))
+    P._random_at.clear(); P._random_say.clear()
+    await P._on_message(svc, bot, _rmsg(A, "안녕하세요 반가워요"), Role.MEMBER)
+    assert await reward.balance(db, ROOM, A.id) == 50, await reward.balance(db, ROOM, A.id)
+    assert any("랜덤 포인트" in c[2] for c in bot.named("send_message")), "방에 당첨 안내"
+    # 같은 사람 쿨다운 안 → 또 쳐도 안 들어감 (farming 차단)
+    await P._on_message(svc, bot, _rmsg(A, "또 칠게요 하나둘"), Role.MEMBER)
+    assert await reward.balance(db, ROOM, A.id) == 50, "쿨다운 중엔 추가 적립 없음"
+
+
+@test
+async def random_points_preset_amount_and_weighted_override():
+    # 금액은 버튼 프리셋(reward_random_points) — 50/100/150/200
+    db, svc, bot = await _setup(reward_enabled=True, reward_random_on=True, reward_random_pct=100,
+                                reward_random_gap=0, reward_random_points=200)
+    P._random_at.clear(); P._random_say.clear()
+    await P._on_message(svc, bot, _rmsg(A, "금액 프리셋 테스트"), Role.MEMBER)
+    assert await reward.balance(db, ROOM, A.id) == 200, await reward.balance(db, ROOM, A.id)
+    # 금액 하나(표 1개)면 버튼 금액 그대로
+    assert reward.random_amount({"reward_random_points": 200, "reward_random_table": "50:100"}) == 200
+    # 여러 금액 가중치(고급)면 그게 덮음 (표 값 중에서 뽑음, 버튼 금액 무시)
+    import random as _r
+    _r.seed(5)
+    amt = reward.random_amount({"reward_random_points": 200, "reward_random_table": "50:50, 500:50"}, _r)
+    assert amt in (50, 500) and amt != 200, amt
+
+
+@test
+async def random_drop_probability_gate():
+    import random as _r
+    db, svc, bot = await _setup(reward_enabled=True, reward_random_on=True, reward_random_pct=1,
+                                reward_random_gap=0, reward_random_table=reward.valid_weights("50:100"))
+    P._random_at.clear(); P._random_say.clear()
+    _r.seed(0)                                   # random.random() 첫 값 ≈ 0.844 → 84% >= 1% → 안 당첨
+    await P._on_message(svc, bot, _rmsg(A, "확률 테스트 메시지"), Role.MEMBER)
+    assert await reward.balance(db, ROOM, A.id) == 0, "확률 밖이면 안 들어감"
+
+
+@test
+async def random_drop_skips_short_commands_bots_and_off():
+    db, svc, bot = await _setup(reward_enabled=True, reward_random_on=True,
+                                reward_random_pct=100, reward_random_gap=0,
+                                reward_random_table=reward.valid_weights("50:100"))
+    P._random_at.clear(); P._random_say.clear()
+    await P._on_message(svc, bot, _rmsg(A, "ㅇ"), Role.MEMBER)            # 너무 짧음
+    await P._on_message(svc, bot, _rmsg(B, ".적립"), Role.MEMBER)          # 명령
+    await P._on_message(svc, bot, _rmsg(C, "!바카라 1000"), Role.MEMBER)   # ! 게임
+    bot_user = fake_user(900, "봇", "x", is_bot=True)
+    await P._on_message(svc, bot, _rmsg(bot_user, "나는 봇이다 길게"), Role.MEMBER)
+    for u in (A, B, C, bot_user):
+        assert await reward.balance(db, ROOM, u.id) == 0, u.id
+    # 확률 0 → 아무도 안 됨
+    await db.set_setting(ROOM, "reward_random_pct", 0)
+    await P._on_message(svc, bot, _rmsg(A, "긴 메시지 하나 더"), Role.MEMBER)
+    assert await reward.balance(db, ROOM, A.id) == 0
+    # 기능 꺼짐 → 안 됨
+    await db.set_setting(ROOM, "reward_random_pct", 100)
+    await db.set_setting(ROOM, "reward_random_on", False)
+    await P._on_message(svc, bot, _rmsg(A, "긴 메시지 또 하나"), Role.MEMBER)
+    assert await reward.balance(db, ROOM, A.id) == 0
+
+
 if __name__ == "__main__":
     run_all()

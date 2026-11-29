@@ -9,6 +9,8 @@ AI 도구 reward(balance/shop/rank) — '내 적립 얼마', '상점 열어줘',
 from __future__ import annotations
 
 import logging
+import random
+import re
 import time
 from datetime import datetime, timedelta
 
@@ -26,10 +28,19 @@ PICK_GAP = 3.0                      # 같은 사람 상점 연타 간격(초)
 _pick_at: dict[tuple, float] = {}   # (chat, uid) → 마지막 pick 시각 (메모리 — 재시작 무관, 도배 방지용)
 
 menu.register_toggle("reward_enabled", "rwd")
+menu.register_toggle("reward_random_on", "rwd")
 menu.register_preset("reward_cumul_each", [("0", "누적 끔"), ("5000", "5천개"), ("10000", "1만개"), ("20000", "2만개")], "rwd")
 menu.register_preset("reward_cumul_points", [("0", "0p"), ("1000", "1천p"), ("5000", "5천p"), ("10000", "1만p")], "rwd")
 menu.register_preset("reward_week_min", [("0", "제한 없음"), ("500", "주 500"), ("1000", "주 1천"), ("3000", "주 3천")], "rwd")
 menu.register_preset("reward_min_cashout", [("0", "제한 없음"), ("5000", "5천p"), ("9000", "9천p"), ("50000", "5만p")], "rwd")
+menu.register_preset("reward_random_pct", [("1", "1%"), ("2", "2%"), ("5", "5%"), ("10", "10%")], "rwd")
+menu.register_preset("reward_random_points", [("50", "50p"), ("100", "100p"), ("150", "150p"), ("200", "200p")], "rwd")
+menu.register_preset("reward_random_gap", [("0", "제한 없음"), ("5", "5분"), ("10", "10분"), ("30", "30분")], "rwd")
+
+# 🎁 실시간 랜덤 포인트 쿨다운·안내 (메모리 — 재시작 무관, 돈 안전은 당첨 간격 gap 이 책임)
+_random_at: dict[tuple, float] = {}    # (chat, uid) → 마지막 당첨 monotonic
+_random_say: dict[int, float] = {}     # chat → 마지막 당첨 안내 monotonic (도배 방지)
+RANDOM_ANNOUNCE_GAP = 2.5
 
 
 # ── 방에 올리기 (지워진 글에 답장해도 보냄) ────────────────
@@ -334,17 +345,27 @@ async def s_reward(c: PanelCtx) -> Screen:
     its = await reward.items(c.svc.db, c.cid)
     each, cpts = int(s.get("reward_cumul_each") or 0), int(s.get("reward_cumul_points") or 0)
     cumul = f"{each:,}개마다 {cpts:,}p" if each and cpts else "꺼짐"
+    rtab = reward.parse_weights(s.get("reward_random_table"))
+    rpoints = int(s.get("reward_random_points") or 0)
+    amt_s = (" · ".join(f"{a:,}p({w})" for a, w in rtab)) if len(rtab) > 1 else f"{rpoints:,}p"
+    rand = (f"✅ 확률 {int(s.get('reward_random_pct') or 0)}% · 금액 {amt_s} · 간격 {int(s.get('reward_random_gap') or 0)}분"
+            if s.get("reward_random_on") else "❌ 꺼짐")
     lines = ["🪙 <b>채팅 적립 · 상점</b>",
              "채팅 많이 치면 포인트가 자동으로 쌓이고, 상점에서 쿠폰·코인으로 바꿔요. <b>게임 포인트랑 별개</b>라 게임으로 딴 건 환전 안 돼요. "
              "지급은 <b>방장이 직접</b> (봇은 집계·알림만).",
              "", f"지금: <b>{'✅ 켜짐' if s.get('reward_enabled') else '❌ 꺼짐'}</b>",
              f"하루 보상: <b>{tier_s}</b>",
              f"통합 누적: <b>{cumul}</b>",
+             f"🎁 랜덤 포인트(채팅 치다가 뜸): <b>{rand}</b>",
              f"상점: 주간 채팅 <b>{int(s.get('reward_week_min') or 0):,}개</b> 이상 · 최소 환전 <b>{int(s.get('reward_min_cashout') or 0):,}p</b>",
              f"품목 <b>{len(its)}개</b>" + (("\n" + "\n".join(f"• {_kind_label(i['kind'])} {esc(i['name'])} — {int(i['cost']):,}p" for i in its[:12])) if its else "")]
     rows = menu._toggle_rows(s, c.cid, ["reward_enabled"]) + [
         [B("✏️ 하루 보상 구간", f"m:in:{c.cid}:rwtiers")],
-        menu._preset_row(s, c.cid, "reward_cumul_each"), menu._preset_row(s, c.cid, "reward_cumul_points"),
+        menu._preset_row(s, c.cid, "reward_cumul_each"), menu._preset_row(s, c.cid, "reward_cumul_points")]
+    rows += menu._toggle_rows(s, c.cid, ["reward_random_on"]) + [
+        menu._preset_row(s, c.cid, "reward_random_pct"), menu._preset_row(s, c.cid, "reward_random_points"),
+        menu._preset_row(s, c.cid, "reward_random_gap"),
+        [B("✏️ 여러 금액 가중치 (고급)", f"m:in:{c.cid}:rwrand")],
         menu._preset_row(s, c.cid, "reward_week_min"), menu._preset_row(s, c.cid, "reward_min_cashout"),
         [B("➕ 상점 품목 추가", f"m:in:{c.cid}:rwadd")]]
     rows += [[B(f"🗑 {i['name']} ({int(i['cost']):,}p)", f"m:rwdel:{c.cid}:{i['id']}")] for i in its[:10]]
@@ -372,6 +393,17 @@ async def in_tiers(c: PanelCtx, msg) -> tuple[bool, str]:
 _KIND_WORDS = {"쿠폰": "coupon", "배달쿠폰": "coupon", "배민": "coupon", "배쿠": "coupon",
                "기프티콘": "gifticon", "기프트": "gifticon", "테더": "usdt", "usdt": "usdt", "코인": "usdt",
                "이체": "transfer", "계좌": "transfer", "현금": "transfer"}
+
+
+async def in_rand(c: PanelCtx, msg) -> tuple[bool, str]:
+    """랜덤 포인트 금액·가중치 '포인트:가중치' → 저장. 예: 50:80, 100:15, 1000:5."""
+    try:
+        v = reward.valid_weights(msg.text or "")
+    except ValueError as e:
+        return False, f"❌ {e}"
+    await c.svc.db.set_setting(c.cid, "reward_random_table", v)
+    tab = reward.parse_weights(v)
+    return True, "✅ 랜덤 포인트: " + " · ".join(f"{a:,}p({w})" for a, w in tab)
 
 
 async def in_additem(c: PanelCtx, msg) -> tuple[bool, str]:
@@ -430,6 +462,48 @@ async def _tick(svc, bot) -> None:
             pass
 
 
+# ── 🎁 실시간 랜덤 포인트 (채팅 치다가 가중치 랜덤으로 뜸) ──
+async def _on_message(svc, bot, msg, role) -> None:
+    """그룹 메시지마다 (핫패스) — 싼 검사 먼저, 당첨 때만 DB. 한 사람 gap 분에 1번 (도배 farming 차단)."""
+    chat_id = getattr(msg, "chat_id", None)
+    if chat_id is None or chat_id > 0:
+        return
+    user = getattr(msg, "from_user", None)
+    if user is None or getattr(user, "is_bot", False):
+        return
+    s = await svc.db.get_settings(chat_id)                 # 캐시 — 핫패스 싼 값
+    if not s.get("reward_enabled") or not s.get("reward_random_on"):
+        return
+    pct = float(s.get("reward_random_pct") or 0)
+    if pct <= 0:
+        return
+    body = (getattr(msg, "text", None) or getattr(msg, "caption", None) or "").strip()
+    if not body or body[0] in ".!/":                       # 명령·빈 글 제외
+        return
+    core = re.sub(r"\s+", "", body)
+    if len(core) < max(reward.RANDOM_MIN_LEN, int(s.get("chat_min_chars") or 0)):
+        return
+    now = time.monotonic()
+    gap = int(s.get("reward_random_gap") or 0) * 60
+    last = _random_at.get((chat_id, user.id))                       # 없으면(처음) 쿨다운 아님
+    if gap and last is not None and now - last < gap:              # 당첨 쿨다운 = farming 차단
+        return
+    if random.random() * 100 >= pct:                       # 확률 — 대부분 여기서 끝(싸게)
+        return
+    billing = getattr(svc, "billing", None)                # 당첨 직전 1번만 (이용 중인 방만)
+    if billing is not None and not await billing.active(chat_id):
+        return
+    _random_at[(chat_id, user.id)] = now
+    amt = reward.random_amount(s)
+    if amt <= 0:
+        return
+    await reward._credit(svc.db, chat_id, user.id, amt, "random")
+    if now - _random_say.get(chat_id, 0) >= RANDOM_ANNOUNCE_GAP:    # 안내는 방 2.5초 1번(적립은 항상, 안내만 아낌)
+        _random_say[chat_id] = now
+        name = mention(user.id, user.first_name or "멤버")
+        await _post(bot, chat_id, f"🎁 {name}님 채팅 랜덤 포인트 <b>+{amt:,}p</b>!", getattr(msg, "message_id", None))
+
+
 # ── AI 도구 (balance/shop/rank — 지급은 명령만) ───────────
 async def t_reward(ctx: tools.ToolCtx, a: dict) -> str:
     action = str(a.get("action") or "balance")
@@ -460,9 +534,13 @@ menu.register_input("rwtiers", "✏️ 하루 채팅 보상 구간을 보내 주
 menu.register_input("rwadd", "➕ 상점 품목을 <code>이름 | 가격(포인트) | 종류</code> 로 보내 주세요.\n"
                     "예: <code>배달쿠폰 1만원 | 9000 | 쿠폰</code>\n종류: 쿠폰 · 기프티콘 · 테더 · 이체",
                     "rwd", in_additem, s_reward)
+menu.register_input("rwrand", "🎁 랜덤 포인트 금액·가중치를 <code>포인트:가중치</code> 로 보내 주세요 (쉼표로 여러 개).\n"
+                    "예: <code>50:100</code> (항상 50p) · <code>50:80, 100:15, 1000:5</code> (대부분 50, 가끔 100, 드물게 1000)",
+                    "rwd", in_rand, s_reward)
 hooks.add_callback_handler("rw", on_button)
 hooks.add_callback_handler("rwp", on_paid)
 hooks.add_tick_hook(_tick)
+hooks.add_group_message_hook(_on_message)
 
 tools.register_tool(tools.Tool(
     "reward", "채팅 적립 포인트·상점: '내 적립 얼마', '적립 포인트', '상점 열어줘', '환전', '적립 순위'. 말한 사람 것만, 그룹방에서. "
