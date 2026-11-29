@@ -103,6 +103,11 @@ _STATUS_SYS = ("소담이(단톡방 AI 비서)가 지금 뭘 하는지 ChatGPT �
                "보고 자연스럽게 (예: '채팅 기록 뒤져서 100개 넘게 친 사람 세는 중…', '비트코인 시세 찾는 중…', '민찬 방 조회 중…'). "
                "14자 안팎·끝 '중…'·따옴표/설명/링크/@/지갑주소 없이 JSON {\"s\":\"문구\"} 로만.")
 
+# 💭 밑에 흐르는 '추론 요약 원문'은 OpenAI 가 영어로만 줘서(언어 옵션·지시로 안 바뀜) 손님이 못 읽는다 → 싼 모델로 한국어 반말 번역해서 흘린다
+# (오너 2026-11-29 'ChatGPT처럼 추론요약도 한글로'). 번역은 THINK_GAP 마다 한 번(매 델타 X — 타산), 실패·예산초과면 안 보임(영어 안 흘림).
+_TRANS_SYS = ("아래는 AI(소담)의 '속생각 요약' 원문(보통 영어)이다. 뜻 그대로 **자연스러운 한국어 반말**로 옮겨라. "
+              "덧붙이거나 설명하지 말고 번역만. 링크·@·지갑주소는 빼고. JSON {\"ko\":\"번역\"} 로만.")
+
 
 # '지금 하는 일'을 한국어 조각으로 (GPT 문구 생성이 1초 걸리니 그 사이 즉시 보여 줄 기본값). 도구 이름 → 한국어.
 def _tool_status(names: list[str]) -> str:
@@ -121,8 +126,9 @@ def _tool_status(names: list[str]) -> str:
 
 
 class _Thinker:
-    """느린(생각) 답에서 💭 메시지 하나에 **위=한국어 상태 문구(GPT 가 지음) + 아래=영어 추론 원문(on_think 실시간)** 을 같이 보여 준다
-    (오너 2026-10-21 '교체 문구 밑에 영어 델타도 흘리게'). think 길이면 영어가 밑에 줄줄, light 면 위 문구만. 답 나오면 지운다. 방 ai_thinking 켬 + 그룹방만."""
+    """느린(생각) 답에서 💭 메시지 하나에 **위=한국어 상태 문구(GPT 가 지음) + 아래=추론 요약(한국어로 번역해 흘림)** 을 같이 보여 준다.
+    (오너 2026-10-21 '교체 문구 밑에 추론도', 2026-11-29 'ChatGPT처럼 영어 말고 한글로'). OpenAI 요약은 영어라 싼 모델로 번역해 띄운다.
+    think 길이면 요약이 밑에 줄줄, light 면 위 문구만. 답 나오면 지운다. 방 ai_thinking 켬 + 그룹방만."""
 
     def __init__(self, ctx: ToolCtx):
         self.svc = ctx.svc
@@ -131,21 +137,24 @@ class _Thinker:
         self.reply_to = getattr(ctx.request_msg, "message_id", None)
         self.msg = None
         self.head = "생각 중…"                # 위: 한국어 상태 (GPT 문구)
-        self.tail = ""                        # 아래: 영어 추론 원문 (흐름)
+        self.tail = ""                        # 아래: 추론 요약 원문(영어, 번역 전 — 안 보여 줌)
+        self.tail_ko = ""                     # 아래: 한국어로 번역한 요약 (이걸 띄움 — 영어는 안 보임)
         self.body = ""                        # 지금 띄운 글 (같으면 또 안 고침)
-        self.last = 0.0                       # 흐르는 영어는 묶어서(스로틀) 고침 — 플러드 방지
+        self.last = 0.0                       # 흐르는 요약은 묶어서(스로틀) 고침 — 플러드 방지
+        self.trans_at = 0.0                   # 번역도 THINK_GAP 마다 한 번 (매 델타 X — 타산)
+        self.gen = 0                          # 번역 세대 — 옛 번역이 새 생각 덮지 않게 (마지막 것만 적용)
         self.lock = asyncio.Lock()
         self.cleared = False
         self.tasks: set[asyncio.Task] = set()
 
     async def _push(self, force: bool) -> None:
-        """위(head)+아래(tail)를 합쳐 💭 메시지를 고친다. 흐르는 영어는 THINK_GAP 초마다(force 면 바로)."""
+        """위(head)+아래(한국어 번역 tail_ko)를 합쳐 💭 메시지를 고친다. 번역 안 됐으면 위 문구만. THINK_GAP 초마다(force 면 바로)."""
         if self.cleared:
             return
         now = time.monotonic()
         if not force and now - self.last < THINK_GAP:   # 델타마다 고치면 플러드 → 묶어서
             return
-        text = "💭 " + self.head + (f"\n\n{self.tail}" if self.tail else "")
+        text = "💭 " + self.head + (f"\n\n{self.tail_ko}" if self.tail_ko else "")   # 영어 원문(self.tail)은 안 보여 줌
         raw = clip_mid(strip_unsafe(text), THINK_MAX_CHARS)   # 링크·지갑·@ 제거 + 길이 (자른 뒤 서식 변환 → 태그 안 잘림)
         body = _md_to_html(raw)                               # **굵게**·`코드` → 텔레그램 HTML 서식 (오너 '텔레그램 굵게로')
         async with self.lock:
@@ -190,9 +199,33 @@ class _Thinker:
             await self._push(force=True)
 
     async def __call__(self, summary: str, done: bool) -> None:
-        """on_think: 모델이 뱉는 영어 추론 원문을 💭 밑에 실시간으로 흘린다 (ChatGPT 작업표시처럼 — 오너 요청)."""
-        self.tail = (summary or "").strip()
-        await self._push(force=done)
+        """on_think: 모델이 뱉는 영어 추론 요약을 싼 모델로 한국어 반말 번역해서 💭 밑에 흘린다 (ChatGPT처럼 — 오너 2026-11-29).
+        번역은 THINK_GAP 마다 한 번(매 델타 X — 타산), done 은 바로. 실패·예산초과면 영어는 안 보이고 위 문구만 유지."""
+        en = (summary or "").strip()
+        if not en:
+            return
+        self.tail = en
+        now = time.monotonic()
+        if not done and now - self.trans_at < THINK_GAP:   # 조각마다 번역은 비싸 → 묶어서 한 번
+            return
+        self.trans_at = now
+        self.gen += 1
+        gen = self.gen
+        task = asyncio.create_task(self._translate(en, gen, done))
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    async def _translate(self, en: str, gen: int, done: bool) -> None:
+        """영어 추론 요약을 싼 모델(guard)로 한국어 반말 번역. 마지막 세대(gen)만 적용 — 옛 번역이 새 생각 덮지 않게."""
+        try:
+            data = await self.svc.llm.json(_TRANS_SYS, en[:800], model=self.svc.cfg.guard_model,
+                                           max_tokens=300, purpose="thinktrans", chat_id=self.chat_id, effort="none")
+            ko = (data.get("ko") or "").strip()
+        except Exception:
+            return   # 번역 실패·예산초과 → 영어는 안 흘리고 위 문구(head)만
+        if ko and gen == self.gen and not self.cleared:
+            self.tail_ko = ko
+            await self._push(force=True)   # 번역 자체가 THINK_GAP 마다라 플러드 아님 → 바로 보여 줌
 
     async def clear(self) -> None:
         self.cleared = True
