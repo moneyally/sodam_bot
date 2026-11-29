@@ -102,7 +102,7 @@ def summary_rejected_detects():
     assert not _summary_rejected(Exception("model not found"))
 
 
-# ── agent._Thinker (위=한국어 상태 문구 + 아래=영어 추론 원문 실시간) ──
+# ── agent._Thinker (위=한국어 상태 문구 + 아래=한국어로 번역한 추론 요약) ──
 class _FakeLLM:
     def __init__(self, ko="옮긴 한국어"):
         self.ko, self.calls = ko, []
@@ -128,47 +128,90 @@ async def _drain(th):
 
 
 @test
-async def thinker_head_korean_tail_english_then_clears():
-    # 위=한국어 상태, 아래=영어 추론 원문 (오너 '교체 문구 밑에 영어 델타도')
+async def thinker_head_korean_tail_translated_then_clears():
+    # 위=한국어 상태, 아래=한국어로 번역한 추론 요약 (영어 원문은 안 보임 — 오너 2026-11-29 'ChatGPT처럼 한글로')
     bot = FakeBot()
-    th = agent._Thinker(_ctx(bot))
+    th = agent._Thinker(_ctx(bot, ko="재귀를 한 단계씩 계산하는 중"))
     await th.begin()
     sends = bot.named("send_message")
     assert sends and "💭 생각 중" in sends[0][2], sends                   # 먼저 '생각 중…'
     assert sends[0][3].get("reply_to_message_id") == 42
-    await th("Calculating recurrence step by step", True)                 # 영어 추론 → 밑에 그대로 흐름
+    await th("Calculating recurrence step by step", True)                 # 영어 추론 → 한국어로 번역해 흐름
+    await _drain(th)
     body = bot.named("edit_text")[-1][2]
-    assert "💭 생각 중" in body and "Calculating recurrence" in body, body   # 위 한국어 + 아래 영어 둘 다
+    assert "💭 생각 중" in body and "재귀를 한 단계씩 계산하는 중" in body, body   # 위 한국어 + 아래 번역된 한국어
+    assert "Calculating recurrence" not in body, "영어 원문은 안 보여 줌"
     assert len(bot.named("send_message")) == 1, "한 메시지 안에서 교체 — 새 메시지 아님"
     await th.clear()
     assert bot.named("delete"), "clear 는 💭 메시지를 지움"
 
 
 @test
-async def thinker_streaming_throttled_but_done_forces():
+async def thinker_translation_throttled_but_done_forces():
+    # 조각마다 번역(비용) X → THINK_GAP 마다 한 번, done 은 바로 (오너 '타산')
     bot = FakeBot()
-    th = agent._Thinker(_ctx(bot))
+    c = _ctx(bot, ko="번역된 조각")
+    th = agent._Thinker(c)
     await th.begin()
-    th.last = 0.0                                     # 간격 지난 척 → 첫 조각은 바로
+    th.trans_at = 0.0                                 # 간격 지난 척 → 첫 조각 번역
     await th("first chunk", False)
-    assert any("first chunk" in e[2] for e in bot.named("edit_text")), bot.calls
-    n = len(bot.named("edit_text"))
-    await th("first chunk more", False)               # THINK_GAP 안 → 묶어서 (안 고침)
-    assert len(bot.named("edit_text")) == n, "흐르는 중엔 묶어서 고침 (플러드 방지)"
-    await th("first chunk more and done", True)       # done=True → 바로
-    assert "done" in bot.named("edit_text")[-1][2], bot.calls
+    await _drain(th)
+
+    def n_trans():
+        return sum(1 for k in c.svc.llm.calls if k[2].get("purpose") == "thinktrans")
+    assert n_trans() == 1, c.svc.llm.calls
+    assert any("번역된 조각" in e[2] for e in bot.named("edit_text")), bot.calls
+    await th("first chunk more", False)               # THINK_GAP 안 → 번역 안 함 (묶음)
+    await _drain(th)
+    assert n_trans() == 1, "흐르는 중엔 조각마다 번역 안 함 (타산)"
+    await th("first chunk more and done", True)       # done=True → 바로 번역
+    await _drain(th)
+    assert n_trans() == 2, "done 이면 바로 번역"
 
 
 @test
-async def thinker_no_translation_call_on_reasoning():
-    # 영어 원문을 그대로 흘리니 번역 호출(비용) 없음 — on_think 은 LLM 안 부름
+async def thinker_translates_reasoning_to_korean():
+    # 영어 추론 요약 → 싼 guard 모델로 한국어 번역 (purpose thinktrans), 영어는 안 보임
     bot = FakeBot()
-    c = _ctx(bot)
+    c = _ctx(bot, ko="한국어로 번역됨")
     th = agent._Thinker(c)
     await th.begin()
     await th("english reasoning text", True)
     await _drain(th)
-    assert c.svc.llm.calls == [], "추론 흘리기는 LLM 호출 없음 (번역 안 함)"
+    assert any(k[2].get("purpose") == "thinktrans" and k[2].get("model") == "guard"
+               and k[2].get("effort") == "none" for k in c.svc.llm.calls), c.svc.llm.calls
+    body = bot.named("edit_text")[-1][2]
+    assert "한국어로 번역됨" in body and "english reasoning" not in body, body
+
+
+@test
+async def thinker_stale_translation_does_not_overwrite():
+    # 옛 세대(gen) 번역이 늦게 끝나도 최신 번역을 덮지 않게 — 마지막 생각만 보여 줌
+    bot = FakeBot()
+    c = _ctx(bot, ko="옛 번역 결과")
+    th = agent._Thinker(c)
+    th.gen = 5
+    th.tail_ko = "최신 번역"
+    await th._translate("old english", gen=3, done=False)   # 옛 세대(3) ≠ 최신(5) → 안 덮음
+    assert th.tail_ko == "최신 번역", "옛 세대 번역은 버림"
+
+
+@test
+async def thinker_translation_failure_shows_head_only():
+    # 번역 실패(예산초과 등)면 영어는 안 흘리고 위 문구(head)만 — 영어가 새면 손님이 못 읽음
+    bot = FakeBot()
+    c = _ctx(bot)
+
+    async def boom(*a, **k):
+        raise RuntimeError("budget")
+    c.svc.llm.json = boom
+    th = agent._Thinker(c)
+    await th.begin()
+    await th("english reasoning", True)
+    await _drain(th)
+    body = bot.named("edit_text")[-1][2] if bot.named("edit_text") else bot.named("send_message")[0][2]
+    assert "english reasoning" not in body, body
+    assert "💭 생각 중" in body, body
 
 
 @test
@@ -256,14 +299,15 @@ async def md_to_html_makes_telegram_bold():
 
 @test
 async def thinker_tail_markdown_rendered_html():
-    # 흐르는 영어 추론의 **굵게** 를 텔레그램 <b> 로, parse_mode HTML 로 전송
+    # 번역된 한국어 추론의 **굵게** 를 텔레그램 <b> 로, parse_mode HTML 로 전송
     bot = FakeBot()
-    th = agent._Thinker(_ctx(bot))
+    th = agent._Thinker(_ctx(bot, ko="**두 팀** 비교"))
     await th.begin()
     assert bot.named("send_message")[0][3].get("parse_mode") == "HTML", "💭 는 HTML 로 보냄"
     await th("**Comparing** the two teams", True)
+    await _drain(th)
     body = bot.named("edit_text")[-1][2]
-    assert "<b>Comparing</b>" in body and "**" not in body, body
+    assert "<b>두 팀</b>" in body and "**" not in body, body
     assert bot.named("edit_text")[-1][3].get("parse_mode") == "HTML", "편집도 HTML"
 
 
