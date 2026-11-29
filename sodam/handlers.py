@@ -66,6 +66,8 @@ from . import away as _away  # noqa: E402  (훅·표 등록)
 _away.register_commands()       # .자리비움 · .복귀
 from .panels import joinpending as _joinpending  # noqa: E402
 _joinpending.register_commands()  # .입요 · .입요승인 · .입요거절 (쌓인 가입 신청 전원 처리)
+from .panels import reward as _reward  # noqa: E402
+_reward.register_commands()     # .적립 · .상점 · .적립순위 · .적립설정 · .적립지급/.적립차감 (채팅 적립·환전)
 HISTORY_HOURS = 6
 HISTORY_LIMIT = 30
 JOIN_DEDUPE_SECONDS = 20  # 입장 메시지와 상태 변경은 몇 초 안에 둘 다 온다
