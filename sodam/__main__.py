@@ -24,7 +24,7 @@ from .llm import LLM
 from .moderation import Moderator
 from .mtproto import MTProto
 from .permissions import Permissions
-from . import brandname, btnstyle, casino, cleanup, hooks, namehist, persist
+from . import brandname, btnstyle, casino, cleanup, hooks, namehist, persist, redis_sync
 from .ratelimit import ChatRateLimiter
 
 btnstyle.install()   # 인라인 버튼 색(Bot API 9.4) 전역 자동 입히기 — 한 곳에서 전 버튼
@@ -246,6 +246,7 @@ def build_app(cfg: Config, db: DB) -> Application:
                 await diag.report_server_status(svc, app.bot)
             except Exception as e:
                 logging.info("갱신 결과 알림 실패: %s", e)
+        await redis_sync.start(svc)   # 🔴 레디스 교차프로세스 동기화 (REDIS_URL 있을 때만, 없으면 no-op). 딜러 포함 모든 역할
         if cfg.bot_role != "dealer":
             jq.run_repeating(_diag_token, interval=300, first=20, name="diag_token")
             await hooks.run_all(hooks.STARTUP_HOOKS, svc, app.bot)   # 🎁 미니앱 웹 서버 등 (sodam/miniapp.py)
@@ -264,6 +265,7 @@ def build_app(cfg: Config, db: DB) -> Application:
             await casino.shutdown(svc)  # 진행 중인 블랙잭·하이로우·그래프 판 환불 (DB 닫기 전)
             if svc.mtproto:
                 await svc.mtproto.stop()
+            await redis_sync.stop()
             await svc.sports.close()
             await svc.cas.close()
             await svc.billing.close()

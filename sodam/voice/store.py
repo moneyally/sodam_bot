@@ -55,7 +55,11 @@ async def add_job(db, chat_id: int, kind: str, payload: dict | None = None, by: 
             return None
         return c.execute("INSERT INTO voice_jobs(chat_id, kind, payload, by_user, ts) VALUES(?,?,?,?,?)",
                          (chat_id, kind, json.dumps(payload or {}, ensure_ascii=False), by, now)).lastrowid
-    return await db.atomic(run)
+    job_id = await db.atomic(run)
+    if job_id is not None:        # 🔴 음성 담당을 1초 폴링 대신 즉시 깨움 (레디스, 없으면 no-op → 예전처럼 폴링)
+        from .. import redis_sync
+        redis_sync.publish("voicejob", None)
+    return job_id
 
 
 async def take_jobs(db, limit: int = 10) -> list[dict]:

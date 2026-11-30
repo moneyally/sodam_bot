@@ -260,6 +260,23 @@ mediatools_setup() {
     fi
 }
 
+redis_setup() {
+    # 🔴 레디스 (교차프로세스 동기화, sodam/redis_sync.py). 기본 설정이 127.0.0.1·::1 만 바인딩 + protected-mode
+    # → 외부 노출 없음(ufw 도 6379 막음). apt·enable·start 전부 idempotent. 없거나 죽어도 본체는 정상(동기화만 꺼짐).
+    [ -n "$RUN_AS" ] || return 0
+    if ! command -v redis-server >/dev/null 2>&1; then
+        log "redis: 설치"; apt-get install -y redis-server >/dev/null 2>&1 \
+            || { log "redis: 설치 실패 (동기화 꺼진 채 본체 정상 — set -e 중단 방지, 다음 타이머 재시도)"; report redis_setup.status "redis_fail apt"; return 0; }
+    fi
+    $SYSTEMCTL enable -q redis-server >/dev/null 2>&1 || true
+    $SYSTEMCTL start redis-server >/dev/null 2>&1 || true
+    if redis-cli ping 2>/dev/null | grep -q PONG; then
+        report redis_setup.status "redis_ok"
+    else
+        report redis_setup.status "redis_fail ping"
+    fi
+}
+
 sshws_setup() {
     [ -n "$RUN_AS" ] && [ -f "$APP_DIR/deploy/sodam-sshws.service" ] && [ -f "$APP_DIR/deploy/claude_ssh.pub" ] || return 0
     local pub line mark_b="# >>> sodam-sshws" mark_e="# <<< sodam-sshws" tmp
@@ -521,6 +538,10 @@ if [ "$PREV" = "$NEW" ] && [ "$FORCE" -eq 0 ]; then
     if [ -n "$RUN_AS" ] && { ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1 || ! command -v yt-dlp >/dev/null 2>&1; }; then
         mediatools_setup
     fi
+    # 🔴 레디스가 없거나 죽어있으면 다시 설치/시작 (첫 설치는 새 update.sh 가 도는 다음 타이머부터)
+    if [ -n "$RUN_AS" ] && { ! command -v redis-server >/dev/null 2>&1 || ! redis-cli ping 2>/dev/null | grep -q PONG; }; then
+        redis_setup
+    fi
     exit 0
 fi
 if ! g merge-base --is-ancestor "$PREV" "$NEW"; then
@@ -610,6 +631,7 @@ if restart_and_verify "$VER"; then
     netwatch_setup
     imagemagick_setup
     workshop_setup
+    redis_setup
     unit_setup
     clone_setup
     exit 0
