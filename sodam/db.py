@@ -361,6 +361,9 @@ class DB:
         self._settings_at: dict[int, float] = {}   # 읽은 시각 (다른 프로세스가 바꾼 설정도 TTL 뒤 반영)
         self._cache: dict[tuple, tuple[float, Any]] = {}   # cached(): 메시지마다 읽는 방 단위 목록
         self._cache_epoch = 0
+        # redis_sync 가 켜지면 꽂는 콜백(kind, payload) — 설정·캐시 변경을 다른 프로세스에 즉시 전파.
+        # 없으면(기본) 아무 일 없음 → 상대는 예전처럼 SETTINGS_TTL(30초) 뒤에 반영 (회귀 0).
+        self._sync_publish = None
 
     async def open(self) -> None:
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
@@ -557,6 +560,18 @@ class DB:
     def uncache(self, key: tuple) -> None:
         self._cache.pop(key, None)
         self._cache_epoch += 1
+        if self._sync_publish:                       # 다른 프로세스 캐시도 즉시 비움 (레디스, 없으면 no-op)
+            self._sync_publish("uncache", list(key))
+
+    def apply_remote_settings(self, chat_id: int) -> None:
+        """다른 프로세스가 바꾼 설정 — 내 설정 캐시만 비워 다음 읽기에 DB 에서 새로 (레디스 수신, 재발행 안 함)."""
+        self._settings_cache.pop(chat_id, None)
+        self._settings_at.pop(chat_id, None)
+
+    def apply_remote_uncache(self, key) -> None:
+        """다른 프로세스의 uncache — 내 cached() 값만 비움 (레디스 수신, 재발행 안 함)."""
+        self._cache.pop(tuple(key), None)
+        self._cache_epoch += 1
 
     # ── 방 / 설정 ─────────────────────────────────────────
     async def ensure_chat(self, chat_id: int, title: str | None) -> None:
@@ -589,6 +604,8 @@ class DB:
             )
             return {**DEFAULTS, **changed}
         self._settings_cache[chat_id] = await self.atomic(fn)
+        if self._sync_publish:                       # 다른 프로세스 설정 캐시 즉시 무효화 (레디스, 없으면 no-op)
+            self._sync_publish("settings", chat_id)
 
     # ── 사용자 / 멤버 ─────────────────────────────────────
     async def upsert_user(self, user, commit: bool = False) -> None:
@@ -1150,6 +1167,9 @@ class DB:
         await self.atomic(run)
         self._settings_cache.pop(old, None)
         self._settings_cache.pop(new, None)
+        if self._sync_publish:                       # 방 번호 바뀜도 다른 프로세스에 (uncache 는 아래 루프가 발행)
+            self._sync_publish("settings", old)
+            self._sync_publish("settings", new)
         for key in [k for k in self._cache if old in k or new in k]:
             self.uncache(key)
 

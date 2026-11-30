@@ -4,6 +4,7 @@ aiosqlite>=0.20,<0.23  # db.pay_invoice 가 내부 _execute/_conn 사용 → 0.x
 python-dotenv>=1.0
 httpx>=0.27
 websockets>=13,<16    # 🔐 SSH 웹소켓 다리 (sodam/sshws.py)
+redis>=5.0,<7  # 🔴 교차프로세스 동기화 (sodam/redis_sync.py) — redis.asyncio 내장. 선택: REDIS_URL 없으면 안 씀(없어도 동작)
 tzdata>=2024.1
 pypdf>=4.0
 pillow>=10  # 게임 그림장 이미지

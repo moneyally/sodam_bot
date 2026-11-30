@@ -24,7 +24,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 
-from .. import mtproto
+from .. import mtproto, redis_sync
 from . import music, musicq, store, warprotate
 from .bridge import Bridge
 from .live import BACKEND_MODEL, LIVE_MODEL, LiveBridge
@@ -1519,7 +1519,7 @@ class Worker:
                 await self._sweep_orphans()
             except Exception as e:
                 log.warning("음성 담당 반복 오류: %s", e)
-            await asyncio.sleep(POLL)
+            await redis_sync.wait_wake(POLL)   # 🔴 일감 신호 오면 즉시, 아니면 POLL(1초)까지 — 레디스 꺼지면 그냥 sleep(POLL)
 
 
 def _media():
@@ -1558,6 +1558,7 @@ async def main() -> None:
     from .. import panels  # noqa: F401 — 채팅 소담 도구 등록 (toolset 이 읽기 전용만 골라 씀)
     from ..__main__ import build_services
     svc = build_services(cfg, db)                  # 같은 DB·같은 예산 (폴링 없음 — Bot API 조회만)
+    await redis_sync.start(svc)                     # 🔴 설정 즉시 반영 + 일감 즉시 깨움 (REDIS_URL 있을 때만)
     bot = Bot(cfg.telegram_token)
     await bot.initialize()
     w = Worker(cfg, db, calls_factory=PyTgCalls, realtime_connect=lambda model: (oai.live.connect(max_retries=0) if model.startswith("gpt-live")   # Live: 다시 연결은 우리가 (새 세션)
