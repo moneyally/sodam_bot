@@ -494,7 +494,7 @@
 - **👍 ⑦ 멤버 평판 karma** (`karma.py`·`panels/karma.py`, tests/test_karma.py · 뮤테이션 4개): 글에 `+1`·👍·추천·따봉 답장 → 상대 평판 +1. `.평판`·`.평판순위`. **포인트 게임과 완전 분리**(순수 추천). 자기 자신 금지·같은 상대 하루 1번·봇 제외. handlers 에서 notes 다음.
 - **🌐 실시간 번역 브리지** (`translate.py`, tests/test_translate.py · 뮤테이션 5개): 외국인 멤버의 외국어 글 → 한국어 번역 답장. **한국인 多·외국인 少 라 2층 게이트** — 1층 코드(명령·링크·짧은글·한글위주·흔한영어감탄 거름, 비용0) → 2층 작은모델 1회(언어감지+번역+오탐거름, '__SKIP__' 면 안 보냄). 방 설정 translate_mode(기본 off)·translate_daily, 이용중인 방만·방 예산 포함, 원문 nonce 데이터·결과 strip_unsafe. 단방향(외국어→한국어). hooks.add_group_message_hook.
 - **⑧ 연합(fedban) 고급 = 대부분 이미 됨** — 소담 fedban 은 모든 방이 같은 명단 공유(전역)라 Rose '구독'은 이미 달성. csv 내보내기/가져오기만 갭인데 쓸 일 적어 보류(오너 결정 대기).
-- **④ 서비스 메시지 청소는 이미 있음** (`cleanservice.py`, 2026-11-19) · **① 멤버 신고 `/report @admin` 은 아직** (c_report 는 통계 요약).
+- **④ 서비스 메시지 청소는 이미 있음** (`cleanservice.py`, 2026-11-19) · **① 멤버 신고**(`/report @admin`)는 2026-11-19 가벼운 버전 → 2026-11-30 **🚨 신고 접수센터**로 업그레이드(아래 전용 섹션).
 
 ## 💡 기능 요청 받기 (`featreq.py`, `panels/featreq.py`, tests/test_featreq.py · 뮤테이션 21개)
 - AI 도구 feature_request(summary, detail): 누구나·방/1:1, '못 해요' 대신 이걸로 접수 (날짜 약속 금지, tainted 면 안 됨). 글 500자·데이터로만.
@@ -1079,6 +1079,17 @@ openai/codex 소스(turn.rs 루프·gpt_5_2_prompt.md·memories)와 서버 7일 
 - AI 도구 `show_evidence(name)` (read_only·where=room·ctx.tainted): `tools._resolve` 로 멤버 찾아 receipts → '원문·시각 그대로 근거로' 지시, 기록에 없으면 '지어내지 말 것'. 지도·도움말(👮 관리)·prompt 규칙(제재 전 근거)에 있음.
 - **조각2 자기 점검** (`moderation.Moderator._ensure`, tests/test_selfcheck.py · 뮤테이션 2개): 뮤트·밴 한 뒤 `get_chat_member` 로 진짜 걸렸나 **딱 1번** 확인(mute→restricted/kicked/left·ban→kicked/left), 아니면 그 동작 한 번 더 (텔레그램이 드물게 씹음·경쟁). AI 비용 0. 확인 자체가 터지면 조용히 넘어감(원래 동작 유지, 무한 재시도 없음). FakeBot 이 restrict/ban/unban 결과를 member_status 에 반영(가짜 정확도↑), `drop_sanction=True` 로 '씹힘' 흉내.
 - **조각3(계획 카드: 여러 단계 한 장 승인 → ✅/⏳)은 아직 — 다음 작업.**
+
+## 🚨 신고 접수센터 (`report.py`·`panels/report.py`, tests/test_report.py · 뮤테이션 8개, 2026-11-30 오너 LATER.md SODAM OS #2 '/report 로 멤버 신고 → 접수번호→검토→조치→종료, 수배랑 짝')
+- **2026-11-19 '멤버 신고(@관리자)' 가벼운 버전**(답장+@관리자 → 관리자 1:1 조용히 알림, 자동제재X)을 **같은 report.py 에서 접수번호·검토·조치·종료 흐름으로 업그레이드** (원본 덮지 말고 살려서 합침 — @관리자 훅·👀 반응·기본 꺼짐 유지).
+- 수배(fedban)와 **짝**: 수배는 '확정된 사기꾼 전역 명단', 신고는 '방 안에서 멤버가 올리는 접수 건' → 검토해서 뮤트/밴/수배로 올림.
+- **신고 3경로**: ① 명령 `.신고 @아이디|ID|답장 사유`(별칭 신고·report·신고하기·고발, Role.MEMBER) ② **나쁜 글에 답장하며 `@관리자`·`@admin`**(그룹 훅 `report.handle`·`TRIGGER`, 글 뗀 나머지가 사유·👀 반응) ③ AI 도구 `report_member(name, reason)`. **훅은 @관리자 류만·명령은 `.신고`** 로 갈라 **이중 접수 방지**(그룹 훅이 명령보다 먼저 돎 — handlers 670 vs 686). 대상은 **답글·@아이디·고유번호(숫자ID) 다 됨**(c_lookup 방식, 방 밖 사람도 — users 기록·namehist.resolve_remote). 답장하면 원글을 증거로(`fedban.capture_evidence`). **비공개**: 명령 메시지는 지우고(`_private_notice`) 접수 안내만 20초, '사용자 차단' 권한 관리자에게 1:1 로만(방 노출 X, `anomaly.recipients`). 같은 사람 **열린(미처리) 건 있으면 새 번호 대신 그 건에 신고자만 더함**(도배 방지, report_reporters). 한 사람 하루 REPORTER_DAILY(5)·연속 REPORTER_GAP(20초, persist.claim).
+- **설정 `report_enabled` 기본 꺼짐**(멤버가 올리는 거라 방 관리자가 켤 때만 — 2026-11-19 오너 결정 유지). 명령·훅·AI 다 이 설정 꺼지면 안 받음(AI 도구 setting=report_enabled).
+- **접수번호** = report_cases.no(AUTOINCREMENT, PG 에서도 `_write` lastrowid 로 받음 — PG 하네스 24/24 확인). 상태 open(🆕접수)→reviewing(👀검토중)→acted(✅조치)/closed(🔒종료). 신고자 신원은 카드에 **안 보임**('신고 N명'만 — 신고자 보호), DB·mod_log 엔 남김.
+- **관리자 알림·조치** (`incidents.open_or_bump`, kind='report', 건별 1:1): 카드에 `rpc:` 버튼 [📄 상세][🖼 원본][🔇 뮤트(1일)][🚫 밴][🚨 수배][👀 검토중][✖ 반려]. show/media 는 누구나, 조치는 `may()`('사용자 차단' 권한)만, **case.chat_id 로 동작**(1:1·목록 어디서 눌러도). 뮤트=svc.mod.mute 1440분·밴=svc.mod.ban·수배=`fedban.add(auto_ban=False)`→방에 수배 카드(이용 기간 중인 방만, 아니면 '밴은 돼요' 안내). 조치·반려하면 **신고한 사람들에게 1:1 '처리됐어요'**(막혀 있으면 조용히 건너뜀). 이미 다른 관리자가 처리한 건은 멱등('이미 처리됨').
+- **목록** `.신고목록`(관리자, 미처리 기본, 1:1 로 — 방 비공개) + 그룹 허브 🚨 m:rpt(켜기/끄기 토글 + 미처리 글 목록 + 안내). 콜백 `rpl:`(p 페이징·v 건 열기·x 닫기, 방ID 를 콜백에 실음). **메뉴 화면엔 `m:` 버튼만**(하네스 KNOWN_PREFIXES) → 허브는 글로만 보여주고 조치 카드는 1:1 알림·.신고목록 으로.
+- 설정 `report_enabled`(기본 꺼짐, 토글). AI 도구: report_member(누구나·where=room·setting=report_enabled) · report_cases(관리자·read_only·미처리 목록). 지도(prompt): '관리자에게 전해 → report_to_admin'(일반 전달)과 구분해 **'사람 신고 → report_member'**. `report_to_admin`(멤버가 관리자에게 말 전달)은 그대로 — 신고는 사람을 콕 집어 접수·조치하는 별개 기능. `.리포트`(옛 `.report` = 오늘 집계)에서 `report` 별칭은 신고로 넘김.
+- **미착수(2차)**: 신고자가 직접 취소 · 접수 알림을 방장 1명에게만(지금 may 관리자 전원 1:1) · 클론/슈퍼그룹 이관(운영 중 임시 데이터라 지금은 안 옮김) · 안내서 guide/report.md.
 
 ## 🔧 Codex 리뷰 미해결 지적 일괄 수정 (2026-11-22, 오너 'PR 1~357 재조사해서 진짜 버그 전부 고쳐')
 Codex(chatgpt-codex-connector)가 PR 리뷰로 남긴 **미해결(is_resolved=false) finding** 을 에이전트로 전수조사(#1~357 + 358·360) → 현재 코드로 재검증 → 실제 버그만 수정. 발견: #227·304~311·355~360 에 집중, 그 밖 전부 findings 0.

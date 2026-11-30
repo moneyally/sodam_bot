@@ -1740,6 +1740,71 @@ async def c_report(ctx: CmdCtx) -> None:
                     await stats.ranking_text(ctx.svc.db, ctx.chat_id, ctx.svc.cfg.tz, "오늘", 5))
 
 
+async def c_report_file(ctx: CmdCtx) -> None:
+    """.신고 @아이디|ID|답장 사유 → 멤버 신고 접수 (누구나). 관리자에게 1:1 비공개 알림."""
+    from . import report
+    svc = ctx.svc
+    if not await report.enabled(svc.db, ctx.chat_id):
+        await ctx.reply("이 방은 신고 접수가 꺼져 있어요. (관리자: ⚙️ 🚨 신고 접수센터에서 켜요)")
+        return
+    reply = ctx.msg.reply_to_message
+    uid = name = None
+    rest = ctx.args
+    if reply and reply.from_user and not reply.from_user.is_bot:
+        uid, name, rest = reply.from_user.id, user_name(reply.from_user), ctx.args
+    elif ctx.args:
+        arg = ctx.args[0]
+        n = to_int(arg)
+        if n and n > 0 and not await svc.db.find_members(ctx.chat_id, arg):   # 숫자 '고유번호'
+            uid, rest = n, ctx.args[1:]
+            u = await svc.db._one("SELECT first_name, last_name, username FROM users WHERE user_id=?", (n,))
+            name = display_name(u["first_name"], u["last_name"], u["username"]) if u else f"ID {n}"
+        else:
+            rows = await svc.db.find_members(ctx.chat_id, arg)
+            if len(rows) > 1:
+                await ctx.reply("같은 이름이 여러 명이에요. @아이디나 숫자 ID로 신고해주세요.")
+                return
+            if rows:
+                r = rows[0]
+                uid, name, rest = r["user_id"], display_name(r["first_name"], r["last_name"], r["username"]), ctx.args[1:]
+            elif (handle := arg.lstrip("@")) and re.fullmatch(r"[A-Za-z0-9_]{4,32}", handle):   # 방 밖 @아이디
+                g = await svc.db._one("SELECT user_id, first_name, last_name, username FROM users "
+                                      "WHERE username=? COLLATE NOCASE", (handle,))
+                if g:
+                    uid, name, rest = g["user_id"], display_name(g["first_name"], g["last_name"], g["username"]), ctx.args[1:]
+                elif (ruid := (await namehist.resolve_remote(svc, "@" + handle, ctx.user.id))[0]):
+                    uid, name, rest = ruid, "@" + handle, ctx.args[1:]
+    if not uid:
+        await ctx.reply("신고할 사람을 <code>@아이디</code>·숫자ID 로 적거나, 그 사람 글에 답장하며 "
+                        "<code>.신고 사유</code> 해주세요.")
+        return
+    reason = " ".join(rest).strip()
+    if not reason:
+        await ctx.reply("신고 사유를 적어주세요. 예: <code>.신고 @아이디 코인 사기 DM</code>")
+        return
+    ev, mk, mid = fedban.capture_evidence(reply)
+    no, msg = await report.create(svc, ctx.bot, ctx.chat_id, uid, name or f"ID {uid}", ctx.user.id,
+                                  user_name(ctx.user), reason, evidence=ev, media_kind=mk, media_id=mid)
+    # 신고는 비공개 — 명령 메시지는 지우고 접수 안내만 잠깐 (대상·사유·신고자 노출 방지)
+    await _private_notice(ctx, esc(msg), seconds=20)
+
+
+async def c_report_list(ctx: CmdCtx) -> None:
+    """.신고목록 (관리자) → 미처리 신고 목록을 1:1 로 (방엔 비공개)."""
+    from . import report
+    svc = ctx.svc
+    text, kb = await report.list_card(svc, ctx.chat_id, 0, ctx.user.id, all_=False)
+    if text is None:
+        await ctx.reply("미처리 신고가 없어요.")
+        return
+    try:
+        await ctx.bot.send_message(ctx.user.id, text, parse_mode="HTML", reply_markup=kb)
+    except TelegramError:
+        await ctx.reply(f"먼저 소담 1:1 채팅(@{ctx.bot.username})을 열고 다시 해주세요.")
+        return
+    await _private_notice(ctx, "📬 신고 목록을 1:1 로 보냈어요.")
+
+
 async def c_tagall(ctx: CmdCtx) -> None:
     from .panels import tagall   # 늦게 import (panels → commands 순환)
     out = await tagall.offer(ctx.svc, ctx.bot, ctx.chat_id, ctx.user, ctx.argstr)
@@ -1875,7 +1940,10 @@ COMMANDS: list[Cmd] = [
         group="관리자", dm_ok=True),
     Cmd(("지식", "자료", "knowledge"), c_knowledge, Role.ADMIN, usage="[추가 제목|검색 단어|삭제 번호]",
         help="AI가 참고할 문서·자료 등록 (1:1 에선 모든 방 공통)", group="관리자", dm_ok=True),
-    Cmd(("리포트", "report"), c_report, Role.ADMIN, help="오늘 집계 리포트", group="관리자"),
+    Cmd(("리포트",), c_report, Role.ADMIN, help="오늘 집계 리포트", group="관리자"),
+    Cmd(("신고", "report", "신고하기", "고발"), c_report_file, Role.MEMBER, usage="[@user|ID|답장] 사유",
+        help="멤버 신고 (관리자에게 비공개 접수 → 검토·조치)", group="🚨 신고"),
+    Cmd(("신고목록", "신고내역", "reports"), c_report_list, Role.ADMIN, help="미처리 신고 목록 (1:1 로)", group="🚨 신고"),
     Cmd(("전체태그", "tagall"), c_tagall, Role.ADMIN, usage="[할 말]",
         help="방 전체 멤버를 5명씩 태그 (확인 카드 · 6시간에 한 번)", group="관리자"),
     Cmd(("공동차단", "fedban", "박제", "수배"), c_fedban, Role.MEMBER, usage="@user 사유 | 해제 ID",

@@ -101,10 +101,10 @@ SYSTEM = """너는 텔레그램 소통방에 함께 있는 AI 멤버 '{name}'이
 - 방 규칙 저장 → save_room_rule · 내 호칭·소개 기억 → save_my_note · '그거 말고 이렇게 해'(일하는 법) → save_lesson
 - 끝말잇기·게임 → start_game · game_control · 포인트·슬롯·홀짝·!출석 → point_game · 포인트 순위 → points_ranking
 - 출석·출첵·복권 긁어·당첨자 → attendance ('포인트 출석'은 point_game) · 혜택 메뉴·메뉴판 → benefit_menu · 채팅 순위 꾸미기·시상식 → chat_rank_setup
-- 적립 포인트·상점·환전 → reward (지급은 .적립지급)
+- 적립 포인트·상점·환전·지급 → reward
 - 음성방 들어와·전화 → voice_call
 - 소담 가격·한도·사용법 → sodam_guide · 방 자료·가격표 → search_knowledge · 방 규칙 → room_rules · 남은 횟수·봇 권한·방 상태 → room_checkup
-- 관리자에게 전해·신고 → report_to_admin · 소담에 없는 기능 → 가장 가까운 도구로 먼저 하고 모자란 부분만 feature_request
+- 관리자에게 전해 → report_to_admin · 사람 신고 → report_member · 소담에 없는 기능 → 가까운 도구로 모자란 건 feature_request
 - 오너 1:1: 방 목록 → owner_rooms · 매출 → owner_revenue · 서버·업데이트 → owner_server_status · 다른 방 설정 → owner_room_setting · 이용 기간 → owner_grant_days
 - 번역·글쓰기·문구 다듬기·추천·잡담은 도구 없이 바로 한다.
 
