@@ -236,5 +236,92 @@ async def plain_member_cannot_fedban():
     _drain()
 
 
+# ── 🚨 박제 목록 (버튼 페이징, prefix fbl) ─────────────────
+def _lq(user, chat=A):
+    box = SimpleNamespace(deleted=[], edited=[], ans=[])
+
+    async def answer(t=None, show_alert=False):
+        box.ans.append(t)
+
+    async def delete():
+        box.deleted.append(1)
+
+    async def edit_message_text(t, **kw):
+        box.edited.append(t)
+
+    async def edit_markup(m=None):
+        pass
+    msg = SimpleNamespace(chat_id=chat, message_id=9, delete=delete)
+    q = SimpleNamespace(from_user=user, message=msg, answer=answer,
+                        edit_message_text=edit_message_text, edit_message_reply_markup=edit_markup)
+    return q, box
+
+
+async def _fill(svc, bot, n=8):
+    for i in range(n):
+        await cmd(svc, bot, A, OWNER, f".공동차단 {7001 + i} 사유번호{i}")
+
+
+@test
+async def wanted_list_paginates_with_buttons():
+    db, svc, bot = await setup()
+    await _fill(svc, bot, 8)
+    text, kb = await fedban.list_card(svc, 0, 999)
+    assert "수배(박제) 목록" in text and "총 8명" in text and "(1/2)" in text, text
+    datas = [b.callback_data for row in kb.inline_keyboard for b in row]
+    assert "fbl:p:1:999" in datas and "fbl:x:999" in datas, datas       # 다음·종료 버튼
+    assert not any("이전" in b.text for row in kb.inline_keyboard for b in row), "첫 쪽엔 이전 없음"
+    text2, kb2 = await fedban.list_card(svc, 1, 999)
+    assert "(2/2)" in text2, text2
+    d2 = [b.callback_data for row in kb2.inline_keyboard for b in row]
+    assert "fbl:p:0:999" in d2 and not any(x.startswith("fbl:p:2") for x in d2), d2   # 이전 있고 다음 없음
+    _drain()
+
+
+@test
+async def wanted_list_nav_and_close_requester_only():
+    db, svc, bot = await setup()
+    await _fill(svc, bot, 8)
+    # 페이지 넘기기 — 누구나
+    q, box = _lq(fake_user(555, "손님"))
+    await fedban.on_list(svc, bot, q, ["p", "1", "555"])
+    assert box.edited and "(2/2)" in box.edited[-1], box.edited
+    # 닫기 — 연 사람(555)도 관리자도 아니면 거절
+    q, box = _lq(fake_user(556, "남"))
+    await fedban.on_list(svc, bot, q, ["x", "555"])
+    assert not box.deleted and any("닫을 수 있어요" in (a or "") for a in box.ans), box.ans
+    # 연 사람이면 닫힘
+    q, box = _lq(fake_user(555, "손님"))
+    await fedban.on_list(svc, bot, q, ["x", "555"])
+    assert box.deleted, "연 사람은 닫을 수 있어야"
+    _drain()
+
+
+@test
+async def entries_page_offset_is_distinct():
+    db, svc, bot = await setup()
+    for i in range(8):
+        uid = 8001 + i
+        await db._write("INSERT INTO fedban_entries(user_id, name, ts, no) VALUES(?,?,?,?)", (uid, f"n{i}", 1000 + i, i + 1))
+        await db._write("INSERT INTO fedban_reports(user_id, chat_id, reason, ts) VALUES(?,?,?,?)", (uid, A, f"r{i}", 1000 + i))
+    p0 = await fedban.entries_page(db, 0, 6)
+    p1 = await fedban.entries_page(db, 6, 6)
+    ids0, ids1 = {r["user_id"] for r in p0}, {r["user_id"] for r in p1}
+    assert len(p0) == 6 and len(p1) == 2 and not (ids0 & ids1), (ids0, ids1)   # 두 쪽이 안 겹침
+    assert 8008 in ids0 and 8001 in ids1, (ids0, ids1)                          # 최근(ts 큰)이 첫 쪽
+    _drain()
+
+
+@test
+async def wanted_list_command_empty_then_filled():
+    db, svc, bot = await setup()
+    r = await cmd(svc, bot, A, MEMBER, ".박제목록")
+    assert any("비어" in x for x in r), r
+    await cmd(svc, bot, A, OWNER, ".공동차단 7001 사유")
+    r = await cmd(svc, bot, A, MEMBER, ".박제목록")
+    assert any("수배(박제) 목록" in x for x in r), r
+    _drain()
+
+
 if __name__ == "__main__":
     sys.exit(1 if asyncio.run(run_all()) else 0)

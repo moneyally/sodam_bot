@@ -1457,6 +1457,15 @@ async def c_lookup(ctx: CmdCtx) -> None:
         await ctx.reply("수배 카드를 지금 못 올렸어요. 잠시 뒤 다시 해주세요.")
 
 
+async def c_wanted_list(ctx: CmdCtx) -> None:
+    """.박제목록 → 수배(박제) 전체 목록 버튼 페이징 (◀이전 ▶다음 ✖종료, 사유 요약). 누구나."""
+    text, kb = await fedban.list_card(ctx.svc, 0, ctx.user.id)
+    if text is None:
+        await ctx.reply("🚨 수배(박제) 명단이 비어 있어요.")
+        return
+    await ctx.reply(text, reply_markup=kb)
+
+
 async def c_ai(ctx: CmdCtx) -> None:
     on = not ctx.args or ctx.args[0] in ("켜기", "on", "켬")
     await ctx.svc.db.set_setting(ctx.chat_id, "ai_enabled", on)
@@ -1874,6 +1883,8 @@ COMMANDS: list[Cmd] = [
              "박제 원글에 답장하면 원글도 저장", group="관리자"),
     Cmd(("조회", "수배조회", "lookup"), c_lookup, Role.MEMBER, usage="@아이디|ID|#수배번호|답장",
         help="공동 차단(수배) 명단에 있는지·박제 원글 보기 (누구나)", group="일반", dm_ok=True),
+    Cmd(("박제목록", "수배목록", "박제조회목록", "박제리스트"), c_wanted_list, Role.MEMBER,
+        help="수배(박제) 전체 목록 버튼으로 넘겨보기 (누구나)", group="일반"),
     Cmd(("봇관리자", "botadmin"), c_botadmin, Role.OWNER, usage="[추가|삭제] @user", help="봇 관리자 지정", group="오너"),
     Cmd(("봇프사", "botpic"), c_botpic, Role.OWNER, usage="(영상·사진에 답장) | 원래대로",
         help="소담 프로필을 움직이는 영상·사진으로 (1:1)", group="오너", dm_ok=True),

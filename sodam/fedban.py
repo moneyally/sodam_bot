@@ -125,6 +125,90 @@ async def total(db) -> int:
     return row["n"] if row else 0
 
 
+# ── 🚨 수배(박제) 전체 목록 (버튼 페이징, prefix fbl) ──────
+LIST_PER_PAGE = 6
+
+
+async def entries_page(db, offset: int, limit: int) -> list:
+    """수배 목록 한 쪽 (최근 신고순). recent() 의 offset 판."""
+    return await db._all(
+        "SELECT e.user_id, e.name, e.no, COUNT(r.chat_id) AS rooms, MAX(r.ts) AS last_ts, "
+        "(SELECT reason FROM fedban_reports x WHERE x.user_id=e.user_id ORDER BY x.ts DESC LIMIT 1) AS reason "
+        "FROM fedban_entries e JOIN fedban_reports r ON r.user_id=e.user_id "
+        "GROUP BY e.user_id, e.name, e.no ORDER BY last_ts DESC LIMIT ? OFFSET ?", (limit, offset))
+
+
+async def list_card(svc, page: int, requester) -> tuple[str | None, object | None]:
+    """수배 목록 카드 (글, 버튼). 비었으면 (None, None). page 는 0부터."""
+    db = svc.db
+    tot = await total(db)
+    if tot <= 0:
+        return None, None
+    pages = (tot + LIST_PER_PAGE - 1) // LIST_PER_PAGE
+    page = max(0, min(int(page), pages - 1))
+    rows = await entries_page(db, page * LIST_PER_PAGE, LIST_PER_PAGE)
+    lines = [f"🚨 <b>수배(박제) 목록</b> — 총 {tot}명  ({page + 1}/{pages})", ""]
+    for r in rows:
+        raw = r["reason"] or ""
+        reason = esc(html_plain(raw))[:45] + ("…" if len(html_plain(raw)) > 45 else "")
+        when = datetime.fromtimestamp(r["last_ts"], svc.cfg.tz).strftime("%m/%d") if r["last_ts"] else "-"
+        lines.append(f"<b>#{r['no']} {esc(r['name'])}</b> · <code>{r['user_id']}</code>\n"
+                     f"   {reason or '(사유 없음)'}  · {r['rooms']}개 방 · {when}")
+    lines.append("\n자세히 보려면 <code>.조회 #수배번호</code>")
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton("◀ 이전", callback_data=f"fbl:p:{page - 1}:{requester}"))
+    nav.append(InlineKeyboardButton(f"{page + 1}/{pages}", callback_data=f"fbl:p:{page}:{requester}"))
+    if page < pages - 1:
+        nav.append(InlineKeyboardButton("다음 ▶", callback_data=f"fbl:p:{page + 1}:{requester}"))
+    kb = InlineKeyboardMarkup([nav, [InlineKeyboardButton("✖ 종료", callback_data=f"fbl:x:{requester}")]])
+    return "\n".join(lines), kb
+
+
+async def on_list(svc, bot, q, parts) -> None:
+    """fbl:p:<쪽>:<연사람> 페이지 넘기기(누구나) · fbl:x:<연사람> 닫기(연 사람·관리자만)."""
+    act = parts[0] if parts else ""
+    if act == "x":
+        req = parts[1] if len(parts) > 1 else ""
+        if str(q.from_user.id) != req and not await may(svc.perms, bot, q.message.chat_id, q.from_user.id):
+            await q.answer("연 사람 또는 관리자만 닫을 수 있어요.", show_alert=True)
+            return
+        await q.answer("닫았어요")
+        try:
+            await q.message.delete()
+        except (TelegramError, AttributeError):
+            try:
+                await q.edit_message_reply_markup(None)
+            except (TelegramError, AttributeError):
+                pass
+        return
+    if act != "p" or len(parts) < 3:
+        await q.answer()
+        return
+    try:
+        pg = int(parts[1])
+    except ValueError:
+        await q.answer()
+        return
+    text, kb = await list_card(svc, pg, parts[2])
+    if text is None:
+        await q.answer("명단이 비었어요.")
+        try:
+            await q.message.delete()
+        except (TelegramError, AttributeError):
+            pass
+        return
+    try:
+        await q.edit_message_text(text, parse_mode="HTML", reply_markup=kb)
+    except BadRequest as e:
+        if "not modified" not in str(e).lower():
+            try:
+                await q.edit_message_text(html_plain(text), reply_markup=kb)
+            except BadRequest:
+                pass
+    await q.answer()
+
+
 async def room_reported(db, chat_id: int, user_id: int) -> bool:
     return bool(await db._one("SELECT 1 FROM fedban_reports WHERE user_id=? AND chat_id=?", (user_id, chat_id)))
 
@@ -484,3 +568,4 @@ async def on_message(svc, bot, msg, role) -> None:
 hooks.add_member_join_hook(on_join)
 hooks.add_group_message_hook(on_message)
 hooks.add_callback_handler("wnt", on_wanted)
+hooks.add_callback_handler("fbl", on_list)
