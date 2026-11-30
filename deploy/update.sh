@@ -630,8 +630,8 @@ if restart_and_verify "$VER"; then
     mediatools_setup
     netwatch_setup
     imagemagick_setup
-    workshop_setup
     redis_setup
+    workshop_setup
     unit_setup
     clone_setup
     exit 0
