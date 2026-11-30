@@ -197,6 +197,28 @@ async def refill_old_day_value_counts_as_one():
 
 
 @test
+async def refill_period_monthly():
+    """2026-11-30 띵벳 아지트방 '파산 50만, 한 달에 1번': casino_refill_period=month → 그 달 1번만, 달 바뀌면 자동 초기화."""
+    svc, bot, (u,) = await K.setup()
+    await svc.db.set_setting(K.CHAT, "casino_refill_points", 500_000)
+    await svc.db.set_setting(K.CHAT, "casino_refill_per_day", 1)
+    await svc.db.set_setting(K.CHAT, "casino_refill_period", "month")
+    await _zero(svc, u)
+    msg = await K.cmd(svc, bot, u, "!리필")                                # 이번 달 첫 리필 OK
+    assert "리필 지원금" in msg.replies[-1] and await core.balance(svc.db, K.CHAT, u.id) == 500_000, msg.replies
+    acc = await svc.db._one("SELECT last_bailout FROM casino_accounts WHERE chat_id=? AND user_id=?", (K.CHAT, u.id))
+    assert acc["last_bailout"].startswith(core.today(svc)[:7] + "#"), acc["last_bailout"]   # '연-월#1' 로 저장
+    await _zero(svc, u)
+    msg = await K.cmd(svc, bot, u, "!리필")                                # 같은 달 두 번째 → 막힘 (메시지도 '한 달에')
+    assert "한 달에 한 번" in msg.replies[-1] and await core.balance(svc.db, K.CHAT, u.id) == 0, msg.replies
+    await svc.db._write("UPDATE casino_accounts SET last_bailout='2000-01#9' WHERE chat_id=? AND user_id=?",
+                        (K.CHAT, u.id))                                     # 지난 달 기록 → 키 안 맞아 자동 초기화
+    await _zero(svc, u)
+    msg = await K.cmd(svc, bot, u, "!리필")
+    assert "리필 지원금" in msg.replies[-1] and await core.balance(svc.db, K.CHAT, u.id) == 500_000, msg.replies
+
+
+@test
 async def hilo_prize_exact_cents():
     svc, bot, (u,) = await K.setup()
     K.fix("♠2", "♠9")

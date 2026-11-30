@@ -67,8 +67,11 @@ register_setting("casino_mine_max", 1_000, "!채굴 최대 금액", range_=(1, 1
 register_setting("casino_bet_gap", 2, "같은 사람 게임 간격(초)", range_=(1, 120))
 register_setting("casino_game_visual", "full", "게임 결과 연출",
                  choices={"full": "움짤·연출", "text": "글만 (몰릴 때)"})
-register_setting("casino_refill_per_day", 1, "파산 구제(!리필) 하루 횟수 (0=제한 없음)", range_=(0, 1000))
-register_setting("casino_refill_always", False, "리필(!리필)을 잔액 안 바닥나도 받게 (하루 횟수는 그대로)")
+register_setting("casino_refill_per_day", 1, "파산 구제(!리필) 횟수 (주기당, 0=제한 없음)", range_=(0, 1000))
+# 리필 주기 (2026-11-30 띵벳 아지트방 '파산 50만, 한 달에 1번'): 하루 횟수를 '주기당 횟수'로 — 기본 day = 예전 그대로.
+register_setting("casino_refill_period", "day", "파산 구제(!리필) 주기",
+                 choices={"day": "하루", "week": "일주일", "month": "한 달"})
+register_setting("casino_refill_always", False, "리필(!리필)을 잔액 안 바닥나도 받게 (주기당 횟수는 그대로)")
 
 START_POINTS = 10_000
 
@@ -610,10 +613,24 @@ async def c_daily(ctx: Ctx) -> None:
     await ctx.reply(f"📅 출석 완료! <b>+{fmt(DAILY_POINTS)}</b> · 잔액 {fmt(bal)}")
 
 
-def _refills_today(day: str) -> tuple[str, tuple]:
-    """last_bailout = '날짜#횟수' (예전 값 '날짜' 는 1번으로 셈) → 오늘 받은 횟수 SQL 식."""
+def _refills_in(key: str) -> tuple[str, tuple]:
+    """last_bailout = '주기키#횟수' (예전 값 '주기키' 는 1번으로 셈) → 이번 주기에 받은 횟수 SQL 식.
+    주기키 = 일 'YYYY-MM-DD' · 주 'YYYY-Www' · 월 'YYYY-MM' (주기가 달라지면 LIKE 가 안 맞아 자동 초기화)."""
     return ("(CASE WHEN last_bailout=? THEN 1 WHEN last_bailout LIKE ? THEN CAST(substr(last_bailout, ?) AS INTEGER) ELSE 0 END)",
-            (day, day + "#%", len(day) + 2))
+            (key, key + "#%", len(key) + 2))
+
+
+# 리필 주기 키 — day 는 today(svc) 와 똑같아 예전 방은 회귀 0. 월/주는 그 달/그 주가 바뀌면 자동 초기화.
+_REFILL_LABEL = {"day": "하루", "week": "일주일에", "month": "한 달에"}
+
+
+def _refill_key(svc, period: str) -> str:
+    d = datetime.now(svc.cfg.tz)
+    if period == "month":
+        return d.strftime("%Y-%m")
+    if period == "week":
+        return d.strftime("%G-W%V")         # ISO 연-주 (월요일 시작)
+    return d.strftime("%Y-%m-%d")           # day (기본) = today(svc)
 
 
 async def c_bailout(ctx: Ctx) -> None:
@@ -632,20 +649,21 @@ async def c_bailout(ctx: Ctx) -> None:
     if await has_open_bet(db, cid, uid):   # 올인 결과를 기다리는 중 구제받고 이기면 둘 다 챙기는 것 막기
         await ctx.reply("🆘 진행 중인 판이 끝난 뒤에 해주세요.")
         return
-    day = today(ctx.svc)
-    cnt, cnt_args = _refills_today(day)
-    bal = await credit(db, cid, uid, amount, "bailout", (   # 잔액·열린 베팅·하루 횟수를 지급과 한 문장에서 다시 확인
+    period = s.get("casino_refill_period") or "day"
+    key = _refill_key(ctx.svc, period)                     # 주기 키 (day=today, week=연-주, month=연-월)
+    cnt, cnt_args = _refills_in(key)
+    bal = await credit(db, cid, uid, amount, "bailout", (   # 잔액·열린 베팅·주기당 횟수를 지급과 한 문장에서 다시 확인
         f"UPDATE casino_accounts SET last_bailout=? || '#' || ({cnt} + 1) WHERE chat_id=? AND user_id=? "
         f"AND (? = 0 OR {cnt} < ?) "                                                                     # (위 확인과 지급 사이에
         "AND (SELECT COALESCE(MAX(points), 0) FROM members WHERE chat_id=? AND user_id=?) < ? "          #  당첨금이 들어오면 거절)
         "AND NOT EXISTS (SELECT 1 FROM casino_open WHERE chat_id=? AND user_id=? AND amount>0)",
-        (day, *cnt_args, cid, uid, per_day, *cnt_args, per_day, cid, uid, limit, cid, uid)))
+        (key, *cnt_args, cid, uid, per_day, *cnt_args, per_day, cid, uid, limit, cid, uid)))
     if bal is None:
         used = (await db._one(f"SELECT {cnt} AS n FROM casino_accounts WHERE chat_id=? AND user_id=?",
                               (*cnt_args, cid, uid)) or {"n": 0})["n"]
         if per_day and used >= per_day:
             times = "한 번" if per_day == 1 else f"{per_day}번"
-            await ctx.reply(f"🆘 리필은 하루 {times}이에요. <code>!채굴</code> 로 다시 일어서요!")
+            await ctx.reply(f"🆘 리필은 {_REFILL_LABEL.get(period, '하루')} {times}이에요. <code>!채굴</code> 로 다시 일어서요!")
         elif await balance(db, cid, uid) >= limit:
             await ctx.reply(f"리필은 잔액이 {fmt(MIN_BET)} 미만일 때만 돼요. 방금 포인트가 들어왔어요!")
         else:
