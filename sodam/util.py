@@ -38,6 +38,26 @@ def rich_of(msg) -> dict | None:
     return dict(rm) if (isinstance(rm, Mapping) and rm.get("blocks")) else None
 
 
+def table_blocks(rows, *, header: bool = True) -> dict:
+    """사람이 읽는 2차원 표(rows) → 네이티브 리치 메시지(sendRichMessage) 입력 blocks.
+    받은 표를 되쏘는 게 아니라 **처음부터 조립** — announce.send_rich_message 로 보냄 (왕복 실측된 셀 구조 그대로).
+    rows[0] = 머리글(header=True 일 때). 셀 = 글자(str) 또는 URL 셀 ('url', 보이는글자, 주소) 튜플.
+    새 기능이 표를 보내려면 이걸로 blocks 만들어 announce.send_rich_message 에 넘기면 됨."""
+    cells = []
+    for i, row in enumerate(rows):
+        line = []
+        for cell in row:
+            if isinstance(cell, (tuple, list)) and len(cell) == 3 and cell[0] == "url":
+                c = {"text": {"type": "url", "text": str(cell[1]), "url": str(cell[2])}}
+            else:
+                c = {"text": str(cell)}
+            if header and i == 0:
+                c["is_header"] = True
+            line.append(c)
+        cells.append(line)
+    return {"blocks": [{"type": "table", "cells": cells}]}
+
+
 def html_balanced(s: str) -> bool:
     """여는·닫는 태그 짝이 맞는지 (잘린 HTML 을 그대로 저장하지 않게)."""
     stack = []
