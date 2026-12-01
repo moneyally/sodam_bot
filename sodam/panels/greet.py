@@ -301,10 +301,11 @@ menu.register_token_action("w_del", t_delete, fresh=True)
 menu.register_token_action("w_close", t_close, need=menu.PUBLIC)  # 자기 1:1 의 미리보기만 지움 (토큰이 사용자에 묶임)
 
 menu.register_input("wt", (
-    "📄 새 <b>인사말</b>을 보내주세요.\n"
-    "<code>{names}</code> 자리에 새 멤버 이름(멘션)이 들어가요. 없으면 맨 앞에 붙여요.\n"
-    "예: <code>{names} 대표님, 환영합니다! 공지 꼭 읽어주세요 🙌</code>\n"
-    f"(최대 {MAX_TEMPLATE}자)"), "w", in_text, s_editor)
+    "📄 새 <b>인사말</b>을 보내주세요. 아래 칸은 자동으로 채워져요:\n"
+    "<code>{name}</code> 들어온 사람 이름(멘션) · <code>{username}</code> @아이디 · "
+    "<code>{id}</code> 숫자 ID · <code>{time}</code> 들어온 시각\n"
+    "예: <code>{name} 님 환영합니다! 🙌\n아이디 {username} · 번호 {id} · 입장 {time}</code>\n"
+    f"<code>{{name}}</code> 가 없으면 이름을 맨 앞에 붙여요. (최대 {MAX_TEMPLATE}자)"), "w", in_text, s_editor)
 menu.register_input("wm", (
     "🖼 인사에 붙일 <b>사진·영상·GIF</b> 하나를 보내주세요.\n"
     "인사말은 그 미디어의 설명으로 붙어요."), "w", in_media, s_editor, media=True)
