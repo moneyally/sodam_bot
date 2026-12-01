@@ -498,6 +498,9 @@ async def error_notifier_throttles_and_skips_network():
     await n(None, ctx(BadRequest("Have no rights to send a message")))
     assert len(reports) == 3, reports    # 둘 다 무해 → 안 늘어야 (쓰로틀 아님 — 시계 넘김)
     now[0] += main_mod.ERROR_NOTIFY_GAP + 1
+    await n(None, ctx(BadRequest("Message to be replied not found")))   # 답장 대상이 지워짐 → 무해 ('be' 변형, 2026-12-01 오너 알림)
+    assert len(reports) == 3, reports    # 여전히 무해 → 안 늘어야
+    now[0] += main_mod.ERROR_NOTIFY_GAP + 1
     await n(None, ctx(ValueError("<c>")))
     assert len(reports) == 4 and "&lt;c&gt;" in reports[3]
 

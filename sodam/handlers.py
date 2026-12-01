@@ -1423,7 +1423,8 @@ async def on_channel_post(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 # '글 보낼 권한 없음'(봇이 그 방에서 벙어리 = 관리자 아님·봇이 제한됨)은 코드 버그가 아니라 환경 조건이라 오너 알림에서 뺀다
 # (2026-11-05: 봇 글 권한 없는 방에서 .뮤트 → 안내 발송 실패가 '버그 깊숙히'로 오너에게 튐. 방 권한 빠진 건 job_rights 가 하루 1번 알림).
 _HARMLESS_BADREQ = ("not modified", "message to edit not found", "message to delete not found",
-                    "message to reply not found", "message can't be edited", "query is too old",
+                    "message to reply not found", "message to be replied not found",  # 텔레그램이 두 문구를 다 씀 ('be' 변형, 2026-12-01 오너 알림)
+                    "message can't be edited", "query is too old",
                     "message_id_invalid", "chat not found",
                     "not enough rights to send", "have no rights to send", "chat_write_forbidden")
 
