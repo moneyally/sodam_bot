@@ -112,6 +112,11 @@ class ChatRateLimiter(AIORateLimiter):
                     self._media.setdefault(chat_id, collections.deque(maxlen=50)).append(time.monotonic())
                 elif ep in PHOTO_ENDPOINTS:
                     self._photo.setdefault(chat_id, collections.deque(maxlen=50)).append(time.monotonic())
+                if len(self._sent) > 5000:   # 활동 끝난 방 키 정리 (deque 는 maxlen 으로 작아도 방 키 개수가 무한히 샜음)
+                    cut = time.monotonic() - 120
+                    self._sent = {k: d for k, d in self._sent.items() if d and d[-1] > cut}
+                    self._media = {k: d for k, d in self._media.items() if d and d[-1] > cut}
+                    self._photo = {k: d for k, d in self._photo.items() if d and d[-1] > cut}
             try:
                 return await self._run_request(chat=True, group=chat_id if limit else False,
                                                allow_paid_broadcast=data.get("allow_paid_broadcast", False),

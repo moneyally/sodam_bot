@@ -500,13 +500,15 @@ async def t_web_search(ctx: ToolCtx, a: dict) -> str:
     if not query:
         return "검색어가 비어 있음."
     day = datetime.now(ctx.svc.cfg.tz).strftime("%Y-%m-%d")
-    used = await ctx.svc.db.bump(day, ctx.chat_id, "web_search")
-    if used > min(ctx.settings["web_search_daily"], RANGES["web_search_daily"][1]):  # 예전에 저장된 큰 값도 상한으로
+    # 검사는 읽기(counter)로, bump 는 실제 검색 성공 뒤에만 (t_image 와 같은 패턴). 예전엔 검색 전에 bump 해서
+    # 예산초과로 검색이 안 돼도 쿼터가 깎이고 집계가 부풀었음.
+    if await ctx.svc.db.counter(day, ctx.chat_id, "web_search") >= min(ctx.settings["web_search_daily"], RANGES["web_search_daily"][1]):
         return "오늘 이 방의 웹검색 한도를 다 썼음. 내일 다시 가능하다고 안내할 것."
     try:
         result = await ctx.svc.llm.web_search(query, ctx.chat_id)
     except BudgetExceeded:
         return "오늘 AI 사용량 한도를 다 써서 검색할 수 없음. 내일 다시 가능하다고 안내할 것."
+    await ctx.svc.db.bump(day, ctx.chat_id, "web_search")
     return result or "검색 결과 없음."
 
 

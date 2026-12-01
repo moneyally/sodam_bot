@@ -75,9 +75,10 @@ async def append(db, bot, chat_id: int, msg_id: int, text: str) -> None:
 
 
 async def done(db, bot, chat_id: int, msg_id: int) -> None:
-    RUNNING.discard(_key(bot, chat_id, msg_id))
+    # 삭제 먼저 → RUNNING 해제 나중 (keep_answer 와 같은 순서). 거꾸로면 그 사이 sweep 이 '안 끝난 줄'로 보고 재실행함.
     await db._write("DELETE FROM ai_queue WHERE bot_id=? AND chat_id=? AND msg_id=? AND answer IS NULL",
                     (int(bot.id), chat_id, msg_id))
+    RUNNING.discard(_key(bot, chat_id, msg_id))
 
 
 async def keep_answer(db, bot, chat_id: int, msg_id: int, body: str) -> None:
@@ -124,8 +125,8 @@ async def sweep(context, now: float | None = None) -> int:
                 from .util import html_plain
                 plain = html_plain(r["answer"])
                 await db.log_message(r["chat_id"], bot.id, sent.message_id, plain, is_bot=True,
-                                     reply_to_msg_id=r["msg_id"] if group else None,
-                                     reply_to_user=r["user_id"] if group else None)
+                                     reply_to_msg_id=r["msg_id"],   # 1:1 도 남김 → 두 번째 sweep 이 '이미 답함'으로 보고 재전송 안 함
+                                     reply_to_user=r["user_id"])
                 try:
                     await memory.record_turn(db, r["chat_id"], r["user_id"], r["via"], r["request"], plain, sent.message_id)
                 except Exception as e:

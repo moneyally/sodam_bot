@@ -466,7 +466,7 @@ async def on_list(svc, bot, q, parts: list) -> None:
         if not await may(svc.perms, bot, chat_id, q.from_user.id):
             await q.answer("'사용자 차단' 권한이 있는 관리자만 볼 수 있어요.", show_alert=True)
             return
-        all_ = len(parts) >= 6 and parts[5] == "1"
+        all_ = len(parts) >= 5 and parts[4] == "1"  # 콜백 rpl:p:방:페이지:요청자:전체 → partition 이 rpl 떼면 parts=[p,방,페이지,요청자,전체] (인덱스 4)
         text, kb = await list_card(svc, chat_id, pg, parts[3], all_=all_)
         if text is None:
             await q.answer("목록이 비었어요.")

@@ -489,6 +489,9 @@ async def on_wanted(svc, bot, q, parts: list) -> None:
             except (BadRequest, AttributeError):
                 pass
             return
+        if why := await svc.perms.shield(bot, chat_id, q.from_user.id, user_id):  # 오너 우선권: 비오너는 관리자 제재 불가 (정상 경로와 같게)
+            await q.answer(f"⛔ {why}"[:190], show_alert=True)
+            return
         try:
             await svc.mod.ban(bot, chat_id, user_id, q.from_user.id, "공동 차단 명단: " + info["reasons"][0][:100])
         except TelegramError as e:

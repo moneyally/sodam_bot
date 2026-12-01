@@ -11,7 +11,9 @@ from telegram.error import NetworkError, TimedOut
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fake_llm import Room, ScriptedLLM, fast_timers, reply, restore_timers  # noqa: E402
-from fakes import FakeMsg, fake_user, runner  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+from fakes import FakeMsg, fake_user, make_db, runner  # noqa: E402
 
 from sodam import aiqueue, util  # noqa: E402
 
@@ -192,6 +194,27 @@ async def failing_replay_gives_up_after_max_tries():
     await aiqueue.sweep(r.ctx)
     assert not await _rows(r)
     r.bot.send_message = orig
+
+
+@test
+async def answered_detects_private_reply_too():
+    # 1:1 봇 답에도 reply_to 를 남기므로 _answered 가 '이미 답함'을 알아봄 (예전엔 1:1 만 NULL → 재시작 sweep 이 중복 답).
+    db = await make_db()
+    await db.log_message(777, 999, 500, "답이야", is_bot=True, reply_to_msg_id=400, reply_to_user=42)
+    assert await aiqueue._answered(db, 777, 400) is True
+    assert await aiqueue._answered(db, 777, 401) is False
+
+
+@test
+async def done_removes_queue_row_and_running():
+    db = await make_db()
+    bot = SimpleNamespace(id=999)
+    await db._write("INSERT INTO ai_queue(bot_id, chat_id, msg_id, user_id, role, via, request, msg, ts) "
+                    "VALUES(?,?,?,?,?,?,?,?,?)", (999, 777, 400, 42, 0, "call", "요청", "요청", int(time.time())))
+    aiqueue.RUNNING.add((999, 777, 400))
+    await aiqueue.done(db, bot, 777, 400)
+    assert not await db._all("SELECT 1 FROM ai_queue WHERE bot_id=999 AND msg_id=400"), "done 이 줄 삭제"
+    assert (999, 777, 400) not in aiqueue.RUNNING, "done 이 RUNNING 해제"
 
 
 if __name__ == "__main__":

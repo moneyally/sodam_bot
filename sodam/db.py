@@ -958,9 +958,11 @@ class DB:
         return await self._one("SELECT * FROM captcha WHERE chat_id=? AND user_id=?", (chat_id, user_id))
 
     async def captcha_attempt(self, chat_id: int, user_id: int) -> int:
-        await self._write("UPDATE captcha SET attempts=attempts+1 WHERE chat_id=? AND user_id=?", (chat_id, user_id))
-        row = await self.get_captcha(chat_id, user_id)
-        return row["attempts"] if row else 0
+        def run(c):   # UPDATE+SELECT 를 한 atomic 으로 (같은 사람 동시 입력에도 횟수 어긋남 없음)
+            c.execute("UPDATE captcha SET attempts=attempts+1 WHERE chat_id=? AND user_id=?", (chat_id, user_id))
+            r = c.execute("SELECT attempts FROM captcha WHERE chat_id=? AND user_id=?", (chat_id, user_id)).fetchone()
+            return r[0] if r else 0
+        return await self.atomic(run)
 
     async def delete_captcha(self, chat_id: int, user_id: int) -> None:
         await self._write("DELETE FROM captcha WHERE chat_id=? AND user_id=?", (chat_id, user_id))
@@ -1212,10 +1214,10 @@ class DB:
             "WHERE i.status IN ('pending', 'expired')")
 
     async def mark_invoice_paid(self, invoice_id: int, tx_id: str) -> bool:
-        cur = await self.conn.execute(
-            "UPDATE invoices SET status='paid', tx_id=? WHERE id=? AND status='pending'", (tx_id, invoice_id))
-        await self.conn.commit()
-        return cur.rowcount > 0
+        def run(c):   # atomic: PG 공유 트랜잭션에서 다른 코루틴 에러로 rollback 돼도 이 결제 처리만 격리 (돈)
+            return c.execute(
+                "UPDATE invoices SET status='paid', tx_id=? WHERE id=? AND status='pending'", (tx_id, invoice_id)).rowcount
+        return await self.atomic(run) > 0
 
     async def cancel_invoice(self, invoice_id: int) -> None:
         await self._write("UPDATE invoices SET status='cancelled' WHERE id=? AND status='pending'", (invoice_id,))
@@ -1226,11 +1228,11 @@ class DB:
     async def record_payment(self, tx_id: str, invoice_id: int | None, chat_id: int | None,
                              amount_units: int, from_addr: str, block_ts: int) -> bool:
         """처음 보는 거래면 기록하고 True. 이미 기록된 거래면 False (이중 사용 방지)."""
-        cur = await self.conn.execute(
-            "INSERT OR IGNORE INTO payments(tx_id, invoice_id, chat_id, amount_units, from_addr, block_ts, seen_at) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?)", (tx_id, invoice_id, chat_id, amount_units, from_addr, block_ts, now()))
-        await self.conn.commit()
-        return cur.rowcount > 0
+        def run(c):   # atomic: PG 공유 트랜잭션에서 다른 코루틴 에러로 rollback 돼도 이 입금 기록만 격리 (돈)
+            return c.execute(
+                "INSERT OR IGNORE INTO payments(tx_id, invoice_id, chat_id, amount_units, from_addr, block_ts, seen_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?)", (tx_id, invoice_id, chat_id, amount_units, from_addr, block_ts, now())).rowcount
+        return await self.atomic(run) > 0
 
     async def payment_history(self, chat_id: int, limit: int = 10) -> list[aiosqlite.Row]:
         return await self._all("SELECT * FROM payments WHERE chat_id=? ORDER BY block_ts DESC LIMIT ?", (chat_id, limit))

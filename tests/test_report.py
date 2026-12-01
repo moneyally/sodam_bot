@@ -304,5 +304,26 @@ async def ai_tool_report_cases_needs_admin():
     assert "나쁜놈" in out or str(BAD) in out, out
 
 
+@test
+async def list_show_all_includes_handled_cases():
+    # 📚 전체 보기 콜백(rpl:p:방:0:요청자:1)이 처리된(조치/반려) 신고도 보여줘야 함.
+    # off-by-one(parts[5]/len>=6)이면 all_ 이 영영 False → 전체보기가 미처리만 또 그려 먹통.
+    db, svc, bot = await setup()
+    BAD2 = 7001
+    await db.upsert_user(fake_user(BAD2, "둘째나쁜놈"))
+    await add_member(db, CHAT, fake_user(BAD2, "둘째나쁜놈"))
+    no1, _ = await report.create(svc, bot, CHAT, BAD, "나쁜놈", REP, "신고자", "사기하나")
+    await report.on_case(svc, bot, query(ADMIN, f"rpc:ban:{no1}"), ["ban", str(no1)])          # → acted
+    no2, _ = await report.create(svc, bot, CHAT, BAD2, "둘째나쁜놈", REP2, "신고자2", "사기둘")   # open
+    q = query(ADMIN)
+    await report.on_list(svc, bot, q, ["p", str(CHAT), "0", str(ADMIN), "1"])   # 전체(all=1)
+    shown = " ".join(q.edits)
+    assert f"#{no1}" in shown and f"#{no2}" in shown and "전체" in shown, ("전체보기가 처리된 신고도 보여야", shown)
+    q2 = query(ADMIN)
+    await report.on_list(svc, bot, q2, ["p", str(CHAT), "0", str(ADMIN), "0"])  # 미처리만(all=0)
+    shown2 = " ".join(q2.edits)
+    assert f"#{no1}" not in shown2 and f"#{no2}" in shown2, ("미처리만은 처리된 건 숨김", shown2)
+
+
 if __name__ == "__main__":
     run_all()
