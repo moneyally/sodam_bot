@@ -85,12 +85,15 @@ async def handle(svc, bot, msg, role) -> None:
         return
     if not await svc.paid_features(chat_id):           # 이용 중인 방만 (AI 비용)
         return
-    n = await svc.db.bump(_day(), chat_id, "translate")
-    if n > int(s.get("translate_daily", 200) or 200):  # 하루 한도 (비용 폭발 방지)
+    if not msg.from_user:                              # 익명 관리자·채널 명의 글은 대상 아님 (mention(.id) 크래시 방지)
+        return
+    # 검사는 읽기(counter)로, bump 는 실제 번역이 나간 뒤에만 (쿼터/집계 정확 + __SKIP__ 으로 안 보낸 건 안 셈)
+    if await svc.db.counter(_day(), chat_id, "translate") >= int(s.get("translate_daily", 200) or 200):  # 하루 한도 (비용 폭발 방지)
         return
     out = await translate(svc, chat_id, text)
     if not out:
         return
+    await svc.db.bump(_day(), chat_id, "translate")
     name = getattr(msg.from_user, "first_name", None) or "손님"
     try:
         await bot.send_message(chat_id, f"🌐 {mention(msg.from_user.id, name)}: {esc(out)}",

@@ -410,5 +410,18 @@ async def help_lists_all_and_no_money_words():
     assert len(names) == len(set(names))
 
 
+@test
+async def credit_cond_insert_grants_gift_once():
+    # c_join 가입선물 atomic 의 핵심: credit(cond=계정 INSERT) 는 계정이 새로 생길 때만 지급, 이미 있으면 None.
+    # 계정생성+선물이 한 트랜잭션이라 크래시로 '계정만 생기고 선물 유실' 이 안 남.
+    db, svc, bot, ctx = await setup()
+    ins = ("INSERT OR IGNORE INTO casino_accounts(chat_id, user_id, joined_at) VALUES(?,?,?)", (CHAT, A.id, core.now()))
+    bal1 = await core.credit(db, CHAT, A.id, 5000, "join", cond=ins)
+    assert bal1 == 5000, bal1                                  # 새 계정 → 선물 지급
+    bal2 = await core.credit(db, CHAT, A.id, 5000, "join", cond=ins)
+    assert bal2 is None, bal2                                  # 이미 있음 → None, 중복 선물 없음
+    assert await core.balance(db, CHAT, A.id) == 5000, "두 번째는 안 더해짐"
+
+
 if __name__ == "__main__":
     sys.exit(1 if asyncio.run(run_all()) else 0)

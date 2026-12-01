@@ -323,5 +323,23 @@ async def wanted_list_command_empty_then_filled():
     _drain()
 
 
+@test
+async def wanted_ban_button_respects_shield():
+    # 수배카드 [🚫 밴] 도 정상 제재처럼 shield(오너 우선권)를 거쳐야 함 — 예전엔 may 만 보고 바로 밴해서
+    # 비오너 관리자가 수배명단 오른 관리자를 강등+밴할 수 있었음.
+    db, svc, bot = await setup()
+    await register_with_evidence(svc, bot)   # TARGET 수배 등록
+    bot.calls.clear()
+
+    async def _blocked(*a, **k):
+        return "관리자나 봇은 제재할 수 없어요."
+    svc.perms.shield = _blocked              # 오너 우선권이 막는 상황
+    q = FakeQuery(A, fake_user(STRONG), f"wnt:ban:{TARGET}")
+    await fedban.on_wanted(svc, bot, q, ["ban", str(TARGET)])
+    assert not [c for c in bot.named("ban") if c[1] == A], "shield 가 막으면 수배 밴 버튼도 밴 안 함"
+    assert q.answers and "제재할 수 없" in (q.answers[-1][0] or ""), q.answers
+    _drain()
+
+
 if __name__ == "__main__":
     sys.exit(1 if asyncio.run(run_all()) else 0)

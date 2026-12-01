@@ -539,14 +539,15 @@ async def c_join(ctx: Ctx) -> None:
     if await account(db, cid, uid):
         await ctx.reply(f"이미 가입했어요. 잔액: <b>{fmt(await balance(db, cid, uid))}</b> · <code>!도움</code>")
         return
-    cur = await db.conn.execute("INSERT OR IGNORE INTO casino_accounts(chat_id, user_id, joined_at) VALUES(?,?,?)",
-                                (cid, uid, now()))
-    await db.conn.commit()
-    if cur.rowcount != 1:  # 동시에 두 번 누른 경우
+    # 계정 생성 + 가입 선물을 한 atomic 으로 (cond=계정 INSERT → 그게 1줄 새로 만들 때만 선물 지급).
+    # 예전엔 둘이 딴 트랜잭션이라, 그 사이 크래시하면 계정만 생기고 선물이 영영 유실됐음(재가입은 '이미 가입'으로 막힘).
+    gift = await join_points(db, cid)
+    bal = await credit(db, cid, uid, gift, "join",
+                       cond=("INSERT OR IGNORE INTO casino_accounts(chat_id, user_id, joined_at) VALUES(?,?,?)",
+                             (cid, uid, now())))
+    if bal is None:   # 이미 있음(동시에 두 번) → 선물 없음
         return
     await db.touch_member(cid, uid)
-    gift = await join_points(db, cid)
-    bal = await credit(db, cid, uid, gift, "join")
     n = (await db._one("SELECT COUNT(*) AS n FROM casino_accounts WHERE chat_id=?", (cid,)))["n"]
     await ctx.reply(f"🎉 {mention(uid, user_name(ctx.user))}님 가입 완료! (이 방 {n}번째)\n"
                     f"가입 선물 <b>{fmt(gift)}</b> · 잔액 {fmt(bal)}\n\n"

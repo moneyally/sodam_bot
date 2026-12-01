@@ -115,6 +115,8 @@ async def r_alert(c: PanelCtx) -> Screen:
                       "올린 방이 늘어나면 다시 알려드려요.")
     if not await may(c.svc.perms, c.bot, c.cid, c.uid):
         return Screen(None, toast=no_right_text(), alert=True)
+    if why := await c.svc.perms.shield(c.bot, c.cid, c.uid, uid):  # 오너 우선권: 비오너는 관리자 제재 불가 (정상 경로와 같게)
+        return Screen(None, toast=f"⛔ {why}"[:190], alert=True)
     info = await fedban.lookup(c.svc.db, uid)
     reason = "공동 차단 명단: " + (info["reasons"][0][:100] if info else "관리자 판단")
     try:

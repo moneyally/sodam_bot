@@ -90,10 +90,16 @@ class TenantWorker(Worker):
     async def startup(self) -> None:
         """hub 의 run() 앞부분과 같게: 끝 표시 없이 남은 통화·노래 정리 → 재시작으로 끊긴 방은 이어서."""
         orphans = [r["chat_id"] for r in await self.db._all("SELECT DISTINCT chat_id FROM voice_calls WHERE end_ts IS NULL")]
+        video_orphans = [r["chat_id"] for r in await self.db._all("SELECT chat_id FROM chat_state WHERE key=?", ("video_live",))]
+        for cid in video_orphans:               # 클론 뮤비 크래시(SIGKILL) 고아 마커 → 나가고 정리 (본체 run() 과 같게)
+            try:
+                await self.db.set_state(cid, "video_live", None)
+            except Exception:
+                pass
         await store.close_orphans(self.db)
         orphan_music = await musicq.close_orphans(self.db)
         music_chats = await musicq.restart_chats(self.db, int(time.time()) - 1800)
-        await self.leave_orphans(sorted(set(orphans) | set(orphan_music)))
+        await self.leave_orphans(sorted(set(orphans) | set(orphan_music) | set(video_orphans)))
         await self.music_resume(music_chats)
 
     async def tick(self) -> None:

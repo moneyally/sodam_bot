@@ -1076,10 +1076,11 @@ async def _answer(context: ContextTypes.DEFAULT_TYPE, msg: Message, role: Role, 
         await aiqueue.keep_answer(svc.db, bot, chat_id, msg.message_id, body)   # 연결이 돌아오면 sweep 이 보냄
         log.warning("답 전송 실패(연결 끊김) → 대기열에 보관 chat=%s msg=%s", chat_id, msg.message_id)
         return
-    # 누구에게 한 답인지 — 인용을 껐어도 기록은 남김 (aiqueue '이미 답함'·이어 말하기가 이걸 봄)
+    # 누구에게 한 답인지 — 인용을 껐어도(1:1 포함) 기록은 남김 (aiqueue '이미 답함' 중복방지·이어 말하기가 이걸 봄).
+    # 1:1 도 reply_to 를 남겨야 재시작 sweep 의 _answered 가 '이미 답함'을 알아봄 (예전엔 1:1 만 NULL 이라 중복 답).
     await _record(svc.db.log_message(chat_id, bot.id, sent.message_id, out, is_bot=True,
-                                     reply_to_msg_id=msg.message_id if group else None,
-                                     reply_to_user=user.id if group else None))
+                                     reply_to_msg_id=msg.message_id,
+                                     reply_to_user=user.id))
     asked = "\n".join([request, *steer.taken])   # 실행 중 이어 보낸 말까지 (한 답이 둘 다 반영)
     await memory.record_turn(svc.db, chat_id, user.id, via, asked, out, sent.message_id,  # 이어 말하기·'아까 그거'용
                              shared=bool(s.get("ai_memory_shared", True)))  # 끈 방 턴은 딴 방 맥락에 안 뜸 (대칭)
@@ -1264,7 +1265,7 @@ async def _confirm_action(svc: Services, bot: Bot, q, parts: list[str]) -> None:
     await cards.record(svc, card_chat, action.requested_by, action.kind,
                        (f"✅ {label} 실행됨 — {len(done)}명" if done else f"⚠️ {label} 실행 안 됨") + f" — {names}"
                        + (f" (못 한 사람 {failed}명)" if done and failed else "") + f" (처리: {user_name(q.from_user)})")
-    if yn == "p" and done:   # 오너 1:1 요청: 방에도 짧게 안내 (정해진 문구 + 사유만, AI 문장 아님)
+    if yn == "p" and done and not action.quiet:   # 오너 1:1 요청: 방에도 짧게 안내 (조용한 제재는 방 공개 금지 — :p 버튼 위조 방어)
         notice = modactions.notice(action.kind, action.minutes)
         try:
             await bot.send_message(action.chat_id, f"📢 관리자 조치: {', '.join(done)}님 {notice}\n사유: {esc(action.reason)}",
