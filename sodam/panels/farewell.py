@@ -39,6 +39,8 @@ async def s_fw(c: PanelCtx) -> Screen:
     else:
         lines.append(f"📄 문구: 방 말투({style.label if style else '정중'}) 기본 — "
                      f"<i>{esc(farewell.template_of(s))}</i>")
+    lines.append("✏️ 문구에 쓸 수 있는 칸: <code>{name}</code> 이름 · <code>{username}</code> @아이디 · "
+                 "<code>{id}</code> 숫자 ID · <code>{count}</code> 남은 멤버 수 · <code>{time}</code> 나간 시각")
     lines.append(f"🔗 URL 버튼: {len(btns)}개" if btns else "🔗 URL 버튼: 없음")
     lines.append("🆔 나간 사람의 숫자 ID·@아이디 줄이 항상 붙어요 (사칭·먹튀 확인용).")
     rows = [menu._preset_row(s, cid, "farewell_mode"), menu._preset_row(s, cid, "farewell_delete_after"),
