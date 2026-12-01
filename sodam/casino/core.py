@@ -56,8 +56,9 @@ CREATE TABLE IF NOT EXISTS casino_open (
 
 register_setting("casino_enabled", True, "포인트 게임(! 명령)")
 register_setting("casino_max_bet", 100_000, "포인트 게임 최대 베팅", range_=(100, 100_000_000))
-register_setting("mine_minutes", 10, "채굴 간격(분)", range_=(1, 60))   # 방마다 (얼라이드 '3분' 요청 2026-10-06)
+register_setting("mine_minutes", 10, "채굴 간격(분)", range_=(1, 1440))   # 방마다 (얼라이드 '3분' 2026-10-06 · 띵벳 '하루 한 번=1440분' 2026-12-01)
 register_setting("casino_mine", True, "채굴(!채굴) 켜기")   # 방마다 끄기 (2026-11-21 수리남 소통방 '채굴만 꺼 줘')
+register_setting("casino_mine_jackpot", True, "채굴 대박(×10) 켜기")   # 끄면 채굴 금액이 딱 고정 (2026-12-01 띵벳 '채굴 1만 정확히')
 # !파산·!리필 (2026-10-15 벳띵 '0포인트 되면 500만 채워 주는 !리필'): 금액·하루 횟수(0 = 제한 없음)를 방마다
 register_setting("casino_refill_points", 3_000, "파산 구제(!리필) 금액", range_=(100, 100_000_000))
 register_setting("casino_join_points", 10_000, "!가입 선물 금액", range_=(100, 100_000_000))
@@ -554,12 +555,12 @@ async def c_join(ctx: Ctx) -> None:
 
 
 async def mine_cooldown(db, chat_id: int) -> int:
-    """이 방 채굴 간격(초) — 설정 mine_minutes (1~60분)."""
+    """이 방 채굴 간격(초) — 설정 mine_minutes (1~1440분, 1440=하루 한 번)."""
     try:
         m = int((await db.get_settings(chat_id)).get("mine_minutes") or MINE_COOLDOWN // 60)
     except (TypeError, ValueError):
         m = MINE_COOLDOWN // 60
-    return min(max(m, 1), 60) * 60
+    return min(max(m, 1), 1440) * 60
 
 
 async def mine_range(db, chat_id: int) -> tuple[int, int]:
@@ -575,7 +576,8 @@ async def mine_range(db, chat_id: int) -> tuple[int, int]:
 
 async def c_mine(ctx: Ctx) -> None:
     db, cid, uid = ctx.svc.db, ctx.chat_id, ctx.user.id
-    if not (await db.get_settings(cid)).get("casino_mine", True):   # 이 방만 채굴 끔 (다른 게임은 그대로)
+    s = await db.get_settings(cid)
+    if not s.get("casino_mine", True):   # 이 방만 채굴 끔 (다른 게임은 그대로)
         await ctx.reply("⛏ 이 방은 채굴이 꺼져 있어요. (다른 게임·출석은 그대로예요)")
         return
     acc = await account(db, cid, uid)
@@ -588,7 +590,7 @@ async def c_mine(ctx: Ctx) -> None:
     streak = acc["mine_streak"] + 1 if t - acc["last_mine"] < 3600 else 1
     lo, hi = await mine_range(db, cid)
     base = lo + rng(hi - lo + 1)
-    jackpot = rng(MINE_JACKPOT_ODDS) == 0
+    jackpot = s.get("casino_mine_jackpot", True) and rng(MINE_JACKPOT_ODDS) == 0   # 방 설정으로 대박 끌 수 있음
     bonus_pct = min(streak - 1, MINE_STREAK_MAX) * 10
     amount = base * (10 if jackpot else 1)
     amount += amount * bonus_pct // 100

@@ -120,6 +120,43 @@ async def mine_amount_is_room_setting():
 
 
 @test
+async def mine_interval_allows_daily():
+    """2026-12-01 띵벳 '채굴 하루 한 번' → mine_minutes 1440(하루)까지 허용 (예전엔 최대 60분)."""
+    from sodam.casino import core
+    db, svc, bot, ctx = await setup()
+    await db.set_setting(CHAT, "mine_minutes", 1440)
+    assert await core.mine_cooldown(db, CHAT) == 1440 * 60
+    await say(ctx, A, "!가입")
+    assert "채굴 성공" in await say(ctx, A, "!채굴")
+    assert "식는 중" in await say(ctx, A, "!채굴")        # 바로 다시 = 하루 가까이 남음
+
+
+@test
+async def mine_jackpot_can_be_turned_off():
+    """2026-12-01 띵벳 '채굴 1만 정확히' → casino_mine_jackpot 끄면 대박(×10) 안 뜸."""
+    import re
+    from sodam.casino import core
+    db, svc, bot, ctx = await setup()
+    await db.set_setting(CHAT, "casino_mine_min", 10_000)
+    await db.set_setting(CHAT, "casino_mine_max", 10_000)
+    await say(ctx, A, "!가입")
+    saved = core.MINE_JACKPOT_ODDS
+    core.MINE_JACKPOT_ODDS = 1                            # rng(1)==0 → 항상 대박 '조건'
+    try:
+        await db.set_setting(CHAT, "casino_mine_jackpot", False)
+        out = await say(ctx, A, "!채굴")
+        got = int(re.search(r"\+([\d,]+)", out).group(1).replace(",", ""))
+        assert got == 10_000 and "대박" not in out, out   # 대박 꺼짐 → 딱 1만
+        await db._write("UPDATE casino_accounts SET last_mine=0 WHERE user_id=?", (A.id,))
+        await db.set_setting(CHAT, "casino_mine_jackpot", True)
+        out2 = await say(ctx, A, "!채굴")                 # 같은 조건, 대박 켜면 ×10
+        got2 = int(re.search(r"\+([\d,]+)", out2).group(1).replace(",", ""))
+        assert got2 == 100_000 and "대박" in out2, out2
+    finally:
+        core.MINE_JACKPOT_ODDS = saved
+
+
+@test
 async def daily_and_bailout_once_per_day():
     db, svc, bot, ctx = await setup()
     await say(ctx, A, "!가입")
