@@ -27,7 +27,7 @@ from . import (accountage, addressee, anomaly, cards, casino, channel, cleanup, 
                stats, subscription, vision)
 from .cas import ALLOW_KEY, blocks as cas_blocks
 from . import addguard, agent, aiqueue, apikeys, subgate
-from . import autoreply, cleanservice, disable, dmai, emojilab, joinpending, karma, leavelock, mediastore, medialog, modactions, notes, ownerlock, report, translate
+from . import autoreply, cleanservice, disable, dmai, emojilab, joinpending, karma, leavelock, mediastore, medialog, modactions, notes, ownerlock, phishguard, report, translate
 from .panels import motionbanner
 from .panels import repost as _repost
 
@@ -1383,6 +1383,8 @@ async def on_private(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
     if getattr(msg, "forward_origin", None) is not None:  # 전달된 메시지 → 보낸 사람 이름 기록
         role = await svc.perms.role(bot, msg.chat_id, user.id)
+        if await phishguard.maybe_warn(svc, bot, msg, user):  # 텔레그램 사칭 피싱이면 추적카드+경고 (아니면 평소 조회)
+            return
         await commands.name_lookup_forward(CmdCtx(svc, bot, msg, msg.chat_id, user, role, [], ""))
         return
     vision.remember(msg)                  # 영상·스티커만 보내고 다음 말로 '이건어떰' 해도 그걸 보게

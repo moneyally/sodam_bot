@@ -94,6 +94,10 @@ class FakeBot:
             return bytearray(data)
         return SimpleNamespace(file_id=file_id, download_as_bytearray=download_as_bytearray)
 
+    async def get_user_profile_photos(self, user_id, limit=1, **kw):
+        self.calls.append(("get_user_profile_photos", user_id, limit))
+        return SimpleNamespace(total_count=getattr(self, "profile_photos", {}).get(user_id, 0))
+
     async def send_photo(self, chat_id, photo, caption=None, **kw):
         return await self._send_media("send_photo", chat_id, photo, caption, **kw)
 
