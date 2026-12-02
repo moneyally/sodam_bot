@@ -509,6 +509,14 @@ async def button_premium_emoji_icon():
     outc, errc = parse_buttons("🔵 문의 - https://t.me/a\n🔴 신고 - https://t.me/b\n일반 - https://t.me/c")
     assert errc is None and outc == [["문의", "https://t.me/a", None, "primary", False],
                                      ["신고", "https://t.me/b", None, "danger", False], ["일반", "https://t.me/c"]], outc
+
+    # 색 + 프리미엄 이모지 함께 — 순서 상관없이 아이콘·색 둘 다 빠지고 글자엔 안 남음 (2026-12-02 오너: 색→이모지 순서면 이모지가 글자에 남아 깨졌음)
+    oc1, e1 = parse_buttons("🔵🀄 문의하기 - https://t.me/a", [ce(2, 2)])   # 색 먼저 (🔵 UTF-16 2칸 뒤 🀄)
+    assert e1 is None and oc1 == [["문의하기", "https://t.me/a", EID, "primary", False]], oc1
+    oc2, _ = parse_buttons("🀄🔵 공지 - https://t.me/b", [ce(0, 2)])          # 이모지 먼저
+    assert oc2 == [["공지", "https://t.me/b", EID, "primary", False]], oc2
+    oc3, _ = parse_buttons("🔵 🀄 신고 - https://t.me/c", [ce(3, 2)])         # 색·이모지 사이 공백
+    assert oc3 == [["신고", "https://t.me/c", EID, "primary", False]], oc3
     assert clean_buttons([["t", "https://x.com", None, "primary"], ["t2", "https://y.com", None, "bad"]]) \
         == [("t", "https://x.com", None, "primary", False), ("t2", "https://y.com", None, None, False)]       # 모르는 색은 None
     rs = gmod.button_rows({"greet_buttons": [["문의", "https://t.me/a", None, "primary"]]})
