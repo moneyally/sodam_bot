@@ -366,5 +366,25 @@ async def ordinary_text_is_left_alone():
     assert BANNER_SPACER not in body, body
 
 
+@test
+async def autoreplies_use_priority_rate_limit():
+    """자동답글은 게임 도배용 버스트 줄서기를 건너뛰게 rate_limit_args=PRIORITY 로 보냄
+    (2026-12 '질문·대답은 바로, 답변부터 10초'). 텍스트·원본복사·미디어 모두. 뮤테이션: rate_limit_args 빼면 실패."""
+    from sodam import ratelimit as RL
+    db, svc, bot, ctx = await setup()
+    # 1) 텍스트 답글
+    await say(ctx, ADMIN, ".reply 입금 입금은 관리자 1:1 로 문의")
+    await say(ctx, MEMBER, "입금")
+    txt = [c for c in bot.named("send_message") if c[2] == "입금은 관리자 1:1 로 문의"]
+    assert txt and txt[-1][3].get("rate_limit_args") is RL.PRIORITY, f"텍스트 답글이 우선 전송이어야: {txt[-1][3]}"
+    # 2) 원본 복사 답글
+    await say(ctx, ADMIN, ".reply 제휴", reply_to=promo_msg())
+    await say(ctx, OTHER, "제휴")
+    assert copies(bot)[-1][4].get("rate_limit_args") is RL.PRIORITY, "원본 복사 답글도 우선 전송이어야"
+    # 3) 미디어(스티커) 답글 — send_snap → send_<kind>
+    await AR.send_snap(bot, db, CHAT, {"kind": "sticker", "file_id": "STK1"})
+    assert bot.named("send_sticker")[-1][4].get("rate_limit_args") is RL.PRIORITY, "미디어 답글도 우선 전송이어야"
+
+
 if __name__ == "__main__":
     run_all()

@@ -23,7 +23,7 @@ from datetime import datetime
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters
 from telegram.error import BadRequest, TelegramError
 
-from . import mediastore
+from . import mediastore, ratelimit
 from .announce import extract_media
 from .db import register_schema
 from .settings import register_setting
@@ -265,7 +265,8 @@ async def _send_text(bot, chat_id: int, html_text: str, rp, markup=None):
     if _icons_off[0]:
         markup = _strip_icons(markup)
     try:
-        return await bot.send_message(chat_id, html_text, parse_mode="HTML", reply_parameters=rp, reply_markup=markup)
+        return await bot.send_message(chat_id, html_text, parse_mode="HTML", reply_parameters=rp, reply_markup=markup,
+                                      rate_limit_args=ratelimit.PRIORITY)
     except BadRequest:
         plain = _no_emoji(html_text)
         mk = _strip_icons(markup)
@@ -273,7 +274,8 @@ async def _send_text(bot, chat_id: int, html_text: str, rp, markup=None):
             raise
         if mk is not markup:
             _icons_off[0] = True                          # 아이콘이 문제였음 → 이후 빼고 보냄
-        return await bot.send_message(chat_id, plain, parse_mode="HTML", reply_parameters=rp, reply_markup=mk)
+        return await bot.send_message(chat_id, plain, parse_mode="HTML", reply_parameters=rp, reply_markup=mk,
+                                      rate_limit_args=ratelimit.PRIORITY)
 
 
 async def _send_rich(bot, chat_id: int, rich: dict, rp, markup):
@@ -290,7 +292,7 @@ async def _send_rich(bot, chat_id: int, rich: dict, rp, markup):
         data["reply_parameters"] = rp.to_dict()
     if markup is not None:
         data["reply_markup"] = json.loads(markup.to_json())
-    return await bot._post("sendRichMessage", data)
+    return await bot._post("sendRichMessage", data, rate_limit_args=ratelimit.PRIORITY)
 
 
 async def send_snap(bot, db, chat_id: int, snap: dict, reply_to: int | None = None, markup=None):
@@ -311,9 +313,11 @@ async def send_snap(bot, db, chat_id: int, snap: dict, reply_to: int | None = No
         return await _send_text(bot, chat_id, body, rp, markup)
     fits = body and kind not in ("sticker", "video_note") and len(html_plain(body)) <= CAPTION_LIMIT
     cap = {"caption": body, "parse_mode": "HTML"} if fits else {}
+    pr = ratelimit.PRIORITY   # 자동답글은 버스트 줄서기 건너뜀
     if kind in mediastore.KINDS:                   # 버튼은 미디어 메시지에 붙임 (caption 유무 무관)
         try:
-            sent = await mediastore.send(bot, db, kind, chat_id, fid, reply_parameters=rp, reply_markup=markup, **cap)
+            sent = await mediastore.send(bot, db, kind, chat_id, fid, reply_parameters=rp, reply_markup=markup,
+                                         rate_limit_args=pr, **cap)
         except BadRequest:
             mk = _strip_icons(markup)
             if mk is markup and (not cap or _no_emoji(body) == body):   # 아이콘·이모지 둘 다 바꿀 게 없으면 포기
@@ -321,17 +325,18 @@ async def send_snap(bot, db, chat_id: int, snap: dict, reply_to: int | None = No
             if mk is not markup:
                 _icons_off[0] = True
             cap2 = {"caption": _no_emoji(body), "parse_mode": "HTML"} if cap else {}
-            sent = await mediastore.send(bot, db, kind, chat_id, fid, reply_parameters=rp, reply_markup=mk, **cap2)
+            sent = await mediastore.send(bot, db, kind, chat_id, fid, reply_parameters=rp, reply_markup=mk,
+                                         rate_limit_args=pr, **cap2)
     else:
         fn = getattr(bot, "send_" + kind)          # send_sticker · send_voice · send_audio · send_video_note
         try:
-            sent = await fn(chat_id, fid, reply_parameters=rp, reply_markup=markup, **cap)
+            sent = await fn(chat_id, fid, reply_parameters=rp, reply_markup=markup, rate_limit_args=pr, **cap)
         except BadRequest:
             mk = _strip_icons(markup)
             if mk is markup:                        # 아이콘 문제가 아니면 그대로 올림
                 raise
             _icons_off[0] = True
-            sent = await fn(chat_id, fid, reply_parameters=rp, reply_markup=mk, **cap)
+            sent = await fn(chat_id, fid, reply_parameters=rp, reply_markup=mk, rate_limit_args=pr, **cap)
     if body and not fits:                          # 캡션에 안 들어간 긴 글은 따로 (버튼은 위 미디어에 이미 붙음)
         sent = await _send_text(bot, chat_id, body, None)
     return sent
@@ -347,7 +352,7 @@ async def send(bot, db, chat_id: int, row, reply_to: int | None = None):
         rp = ReplyParameters(reply_to, allow_sending_without_reply=True) if reply_to else None
         try:   # copy_message 는 원본 인라인 버튼을 안 옮기므로 저장해 둔 markup 을 다시 붙인다
             return await bot.copy_message(chat_id, row["src_chat"], row["src_msg"], reply_parameters=rp,
-                                          reply_markup=markup)
+                                          reply_markup=markup, rate_limit_args=ratelimit.PRIORITY)
         except TelegramError as e:
             if isinstance(e, BadRequest) and _icon_refused(e):          # 아이콘 거절이면 떼고 한 번 더
                 mk = _strip_icons(markup)
@@ -355,7 +360,8 @@ async def send(bot, db, chat_id: int, row, reply_to: int | None = None):
                     _icons_off[0] = True
                     try:
                         return await bot.copy_message(chat_id, row["src_chat"], row["src_msg"],
-                                                      reply_parameters=rp, reply_markup=mk)
+                                                      reply_parameters=rp, reply_markup=mk,
+                                                      rate_limit_args=ratelimit.PRIORITY)
                     except TelegramError:
                         pass
             log.info("자동 답글 원본 복사 안 됨 %s #%s: %s — 사본으로", chat_id, row["id"], e)
