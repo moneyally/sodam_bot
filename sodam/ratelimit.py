@@ -35,6 +35,11 @@ MEDIA_ENDPOINTS = ("sendanimation", "senddocument", "sendvideo", "sendmediagroup
 PHOTO_ENDPOINTS = ("sendphoto", "editmessagemedia")
 BUSY_AT = 2       # 이 방에서 줄 선 요청이 이만큼이면 '바쁨' → 게임은 연출 없이 결과 한 번에 (casino.basic.show_anim)
 
+# 사람이 부른 '정해진 답'(자동답글·노트 #호출)은 버스트 줄서기(GROUP_BURST)를 건너뛴다 — 게임 도배 막으려 만든 한도인데
+# 자동답글까지 묶여서 방이 조금만 바빠도 3번째 답글이 5~10초씩 밀렸음 (2026-12 오너 '질문·대답은 바로, 답변부터 10초'). 자동답글은
+# 이미 앱단에서 제한(사람 분당 USER_MAX·같은 낱말 간격·방 하루 DAILY_MAX)되고, 429 받은 방은 priority 여도 _chat_until 로 쉰다.
+PRIORITY = {"priority": True}
+
 
 def posts(endpoint) -> bool:
     """방에 글이 생기거나 바뀌는 요청만 방 한도(분당 약 20)에 셈. '입력 중' 표시·글 지우기·멤버 확인·제재는 안 셈 —
@@ -81,16 +86,19 @@ class ChatRateLimiter(AIORateLimiter):
         return super()._get_group_limiter(group_id)
 
     async def process_request(self, callback, args, kwargs, endpoint, data, rate_limit_args):
+        priority = isinstance(rate_limit_args, dict) and bool(rate_limit_args.get("priority"))
+        retries = rate_limit_args.get("retries") if isinstance(rate_limit_args, dict) else rate_limit_args
         chat_id = data.get("chat_id")
         with contextlib.suppress(ValueError, TypeError):
             chat_id = int(chat_id)
         if not ((isinstance(chat_id, int) and chat_id < 0) or isinstance(chat_id, str)):
-            return await super().process_request(callback, args, kwargs, endpoint, data, rate_limit_args)
+            return await super().process_request(callback, args, kwargs, endpoint, data, retries)
         if not posts(endpoint):
-            return await self._group_request(chat_id, callback, args, kwargs, data, rate_limit_args, limit=False)
+            return await self._group_request(chat_id, callback, args, kwargs, data, retries, limit=False)
         self._waiting[chat_id] = self._waiting.get(chat_id, 0) + 1
         try:
-            return await self._group_request(chat_id, callback, args, kwargs, data, rate_limit_args, endpoint=endpoint)
+            return await self._group_request(chat_id, callback, args, kwargs, data, retries,
+                                             endpoint=endpoint, priority=priority)
         finally:
             left = self._waiting.get(chat_id, 1) - 1
             if left > 0:
@@ -98,7 +106,8 @@ class ChatRateLimiter(AIORateLimiter):
             else:
                 self._waiting.pop(chat_id, None)
 
-    async def _group_request(self, chat_id, callback, args, kwargs, data, rate_limit_args, limit=True, endpoint=""):
+    async def _group_request(self, chat_id, callback, args, kwargs, data, rate_limit_args, limit=True, endpoint="",
+                             priority=False):
         max_retries = rate_limit_args or self._max_retries
         for i in range(max_retries + 1):
             wait = self._chat_until.get(chat_id, 0.0) - time.monotonic()
@@ -118,7 +127,8 @@ class ChatRateLimiter(AIORateLimiter):
                     self._media = {k: d for k, d in self._media.items() if d and d[-1] > cut}
                     self._photo = {k: d for k, d in self._photo.items() if d and d[-1] > cut}
             try:
-                return await self._run_request(chat=True, group=chat_id if limit else False,
+                # priority = 버스트 줄서기(그룹 제한기)를 건너뜀 (group=False → 전체 25/초만). _chat_until(429 방)은 위에서 이미 존중.
+                return await self._run_request(chat=True, group=False if priority else (chat_id if limit else False),
                                                allow_paid_broadcast=data.get("allow_paid_broadcast", False),
                                                callback=callback, args=args, kwargs=kwargs)
             except RetryAfter as e:
