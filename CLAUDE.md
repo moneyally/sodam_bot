@@ -1184,6 +1184,17 @@ Codex(chatgpt-codex-connector)가 PR 리뷰로 남긴 **미해결(is_resolved=fa
 
 ## 🏷 화이트라벨 클론봇 (`clone.py`·`panels/clone.py`, 설계 docs/WHITELABEL_DESIGN.md, tests/test_clone.py·test_deploy.py, 2026-11-16 오너 '지금 팔 데 급함')
 - 구매자가 BotFather 로 자기 봇(이름·@아이디·프사 직접) 만들어 **토큰**을 넘기면, **같은 소담 코드**가 별도 .env + 별도 DB 로 그 봇을 돌림 (딜러봇 `SODAM_ENV=.env.dealer` 선례를 일반화). "프랜차이즈" — 두뇌는 소담, 간판만 구매자 것.
+- **🗺 클론봇 ↔ 방 지도 (2026-12-02 기준, 오너 '어느 방이 클론인지 다음 세션도 알게'):** 오너가 방 이름만 대면 **본체(메인 DB)인지 클론인지** 바로 알아야 함. 그 방의 설정·포인트·게임은 **그 클론 DB(`data/clones/<slug>/sodam.db`)** 에 있고 **메인 DB 아님** (洪兴汇 채굴 설정을 메인에 넣으면 안 먹힘 — 클론에 넣어야 반영). 아래가 **클론 방**, 여기 없으면 본체 소담 방. (게임N = casino 회원 수 = 실제 노는 메인 방)
+  - `nwd26bot` (뉴월드 봇) → **𝐍𝐞𝐰 𝐰𝐨𝐫𝐥𝐝**(-1004286514552, 게임29) — **오너가 'NASA' 라 부르는 방 = 뉴월드방 = 이 클론**
+  - `ttingone2bot` (원이) → 띵벳 아지트(-1003925478270, 게임26)·띵벳 대피소(-1005611226611)
+  - `yesu22bot` (수리남 목사 봇) → 수리남 소통방(-1004373222526, 게임51)·수리남 공지채널(-2073899432093)
+  - `sbh26bot` (洪兴汇员工) → **홍흥회 [洪兴汇]**(-1004381606518, 게임5) — 오너가 '홍흥회' 라 부름
+  - `typhoon07bot` (태풍이) → 「泰山｜태산」(-1004441845130, 게임2)
+  - `prestige11bot` (프레스티지) → 프레스티지(-1003487123881)·프레스티지 자유홍보방(-1004380794468)
+  - `needmedicbot` (메딕) → 정신병원(-1004450473832)·감자농장(-2074376894816)
+  - `nayobot` (나요의 봇) → 🍀김나요의 잡담방🍀(-1003902163883)·🍀김나요의 비밀일기장🍀(-2073980345225 채널)
+  - `gold35bot` (금광) → 금광(-1003749859004) · `lgazabot` (노가다 봇) → 일가자 소통방(-1003737947774) · `sbde24bot` (사법부 CS) → 사법부(-1004329441094)
+  - **지도 다시 뽑기**(방 바뀌면): ssh 로 `for env in /opt/sodam/data/clones/*.env; do slug=$(basename $env .env); echo $slug; sudo -u sodam sqlite3 /opt/sodam/data/clones/$slug/sodam.db "SELECT chat_id,title,(SELECT count(*) FROM casino_accounts a WHERE a.chat_id=c.chat_id) FROM chats c WHERE chat_id<0"; done` (본체 소담 방은 `tools/diag.py rooms`). **방 넘기기(clone_migrate)가 일어나면 이 지도도 갱신할 것.**
 - **봇 프사·영상프사는 봇 API 로 됨** (Bot API 9.4, 2026-02 `setMyProfilePhoto`, PTB 22.8 네이티브). 마법사가 토큰·이름·설명·사진·영상프사 전부 적용(`clone.apply_branding` = setMyName/setMyDescription/setMyShortDescription/setMyProfilePhoto, 각 항목 따로 — 하나 실패해도 나머지). **@아이디만 봇 API 로 못 바꿈** → getMe 로 읽어 보여주기만 (BotFather `/setusername`). ⚠️ CLAUDE.md 옛 전제 '봇 프사는 API 로 못 바꿈' 은 9.4 로 **무효**.
   - **⚠️ 영상프사는 정사각 MPEG4(h264)만** (실측 2026-11-21: GIF·세로/가로 영상은 `Video_file_invalid` 거부, 정사각 640×640 h264 mp4 는 성공). `clone.apply_branding(convert=)` 기본이 `square_profile_video`(=`botpic.square_video` 재사용, 정사각·무음·2MB·10초) 라 **생성 마법사에서 움짤·세로영상 넣어도 자동으로 다듬어 넣음**(테스트는 convert=None 으로 ffmpeg 건너뜀, tests/test_clone.py apply_branding_converts_video_* · 뮤테이션 2개). **이미 만든 클론·본체 프사 바꾸기는 오너 `.봇프사`**(botpic.py, 1:1 에 영상·움짤·사진 보내고 답장 → 자동 정사각 변환 → 그 봇 토큰 `cfg.telegram_token` 으로 적용 → 클론도 그 봇 1:1 에서 치면 클론 프사). `.봇프사 원래대로` = 지움.
 - **격리 = 봇별 `data/clones/<slug>.env` + 별도 DB 폴더 `data/clones/<slug>/`** (DB·keys.env·세션·미디어·하트비트가 전부 db_path 부모폴더 기준이라 자동 분리). 공유키(OPENAI_*·요금)만 본체 .env 에서 `clone.SHARE_KEYS` 로 복사, 전용값(토큰·DB_PATH·OWNER_IDS·BOT_NAME·PORT·PAY_ADDRESS)은 `write_env` 가 직접 (`NEVER_SHARE` 이중 방어). 본사오너(자이)는 모든 클론 OWNER_IDS 에, 구매자는 자기 클론 로컬 오너.
