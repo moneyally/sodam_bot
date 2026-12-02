@@ -211,16 +211,23 @@ def parse_buttons(raw: str, entities=None) -> tuple[list[list], str | None]:
             if not seg.strip():
                 continue
             ls = len(seg) - len(seg.lstrip())        # 조각 앞 공백 코드포인트 수
-            icon = None
-            hit = icons.get(seg_start + ls)          # 조각 맨 앞 글자가 커스텀 이모지면 아이콘으로
-            if hit:
-                emo_len, icon = hit
-                seg = seg[:ls] + seg[ls + emo_len:]  # 맨 앞 이모지 글자 제거 → 버튼 글자엔 안 남김
-            text_part, style = seg.strip(), None
-            for mark, st in BTN_COLORS.items():      # 조각 맨 앞 색 이모지(🔵🟢🔴) → 버튼 색, 글자엔 안 남김
-                if text_part.startswith(mark):
-                    style, text_part = st, text_part[len(mark):].strip()
+            pos, body = seg_start + ls, seg[ls:]     # 공백 뒤 첫 글자의 원문 코드포인트 위치·본문
+            icon, style = None, None
+            for _ in range(2):                       # 맨 앞 색 이모지·프리미엄 이모지를 순서 상관없이 각각 한 번씩 뗀다
+                took = False                          # (색 먼저도·이모지 먼저도 됨 — 예전엔 이모지가 맨 첫 글자일 때만 아이콘으로 빠져 '색→이모지' 순서면 이모지가 글자에 남아 깨졌음)
+                if style is None:                    # 색 이모지(🔵🟢🔴)
+                    for mark, st in BTN_COLORS.items():
+                        if body.startswith(mark):
+                            style, body, pos, took = st, body[len(mark):], pos + len(mark), True
+                            break
+                if not took and icon is None and (hit := icons.get(pos)):   # (색 뒤여도) 맨 앞 글자가 커스텀 이모지면 아이콘으로
+                    emo_len, icon = hit
+                    body, pos, took = body[emo_len:], pos + emo_len, True
+                if not took:
                     break
+                ws = len(body) - len(body.lstrip())  # 뗀 뒤 공백 건너뜀 (pos 도 원문 기준으로 같이 전진 → 다음 이모지 위치 정확)
+                body, pos = body[ws:], pos + ws
+            text_part = body.strip()
             rows.append((text_part, icon, style, not first))   # '|' 뒤 조각 = 앞 버튼과 같은 줄
             first = False
     if not rows:
