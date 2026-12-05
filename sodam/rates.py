@@ -288,11 +288,15 @@ async def c_rate(ctx) -> None:
     if not argstr:
         await ctx.reply(await current_line())
         return
-    out = await reply_for(argstr, strict=False)
-    if out is None:
+    conv = await reply_for(argstr, strict=False)
+    if conv is None:
         await ctx.reply("예: <code>.시세 50테더</code> · <code>.시세 100만원</code> · <code>.시세</code>(현재가)")
         return
-    await ctx.reply(out)
+    head = await current_line()           # 변환할 때도 3개(빗썸·업비트·구글)+김프 헤더 같이
+    if head == FAIL:                       # 시세 자체를 못 가져오면 변환 결과만
+        await ctx.reply(conv)
+        return
+    await ctx.reply(f"{head}\n\n👉 {conv}")
 
 
 def register_commands() -> None:
