@@ -194,11 +194,16 @@ async def current_line() -> str:
     rows = await all_rates()
     if not any(v is not None for v in rows.values()):
         return FAIL
+    g = rows.get("코인게코")   # 국제시장가 = 김프(김치프리미엄) 기준
     lines = ["💱 <b>지금 1 USDT 시세</b>"]
     for name, label in _DISPLAY:
         v = rows.get(name)
-        if v is not None:
-            lines.append(f"{label}  <b>{v:,.0f}원</b>")
+        if v is None:
+            continue
+        kimp = ""
+        if name != "코인게코" and g and g > 0:   # 국내가가 국제가보다 몇 % 비싼가
+            kimp = f"  <i>(김프 {(v - g) / g * 100:+.1f}%)</i>"
+        lines.append(f"{label}  <b>{v:,.0f}원</b>{kimp}")
     lines.append("<i>· 참고용</i>")
     return "\n".join(lines)
 

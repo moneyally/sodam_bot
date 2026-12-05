@@ -152,6 +152,27 @@ async def current_line_lists_three_as_google_label():
 
 
 @test
+async def current_line_shows_kimchi_premium():
+    c = FakeClient(bithumb=1378, upbit=1377, coingecko=1316)
+    _reset(c)
+    line = await rates.current_line()
+    assert "김프" in line, line
+    assert "+4.7%" in line, line            # (1378-1316)/1316 = +4.71%
+    # 구글가(국제) 줄엔 김프 안 붙음
+    g = [ln for ln in line.split("\n") if "구글가" in ln][0]
+    assert "김프" not in g, g
+
+
+@test
+async def current_line_no_premium_when_global_dead():
+    c = FakeClient(bithumb=1378, upbit=1377, fail=("coingecko",))
+    _reset(c)
+    line = await rates.current_line()
+    assert "빗썸가" in line and "업비트가" in line, line
+    assert "구글가" not in line and "김프" not in line, line   # 국제가 없으면 김프 계산 안 함
+
+
+@test
 async def current_line_skips_dead_source():
     c = FakeClient(bithumb=1378, coingecko=1316, fail=("upbit",))
     _reset(c)
