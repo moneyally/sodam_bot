@@ -24,7 +24,7 @@ async def s_rt(c: PanelCtx) -> Screen:
              "<code>.시세</code>(현재가) · <code>.시세 50테더</code>(변환) 명령과 "
              "“소담아 500테더 얼마야”는 <b>이 설정과 무관하게 항상</b> 돼요.",
              "",
-             "업비트 기준·참고용이에요."]
+             "빗썸·업비트·구글가(국제시장가)와 김프를 참고용으로 보여줘요."]
     rows = menu._toggle_rows(s, c.cid, ["rate_enabled"])
     rows.append(menu._back(c.cid))
     return Screen("\n".join(lines), menu._kb(rows))
@@ -43,16 +43,29 @@ async def t_rate(ctx: tools.ToolCtx, a: dict) -> str:
         return "amount(숫자)가 필요함."
     unit = str(a.get("unit", "usdt")).lower()
     direction = "k2u" if unit in ("krw", "원", "won") else "u2k"
-    rate, stale = await rates.get_rate()
-    if rate is None:
+    rows = await rates.all_rates()
+    if not any(v is not None for v in rows.values()):
         return rates.FAIL
-    return rates.answer(amount, direction, rate, stale)
+    g = rows.get("코인게코")
+    cur = []
+    for name, label in (("빗썸", "빗썸"), ("업비트", "업비트"), ("코인게코", "구글(국제시장가)")):
+        v = rows.get(name)
+        if v is None:
+            continue
+        kimp = f" (김프 {(v - g) / g * 100:+.1f}%)" if (name != "코인게코" and g) else ""
+        cur.append(f"{label} {rates._won(v)}원{kimp}")
+    import re as _re
+    block = _re.sub(r"</?[^>]+>", "", await rates.convert_block(amount, direction, note=False) or "")
+    return (f"현재가(참고용): {' · '.join(cur)}\n{block}\n"
+            "숫자는 반올림 없이 소수점 그대로임. 변환은 빗썸가·구글가(국제) 두 기준 다 보여줄 것. "
+            "거래소·조회 시점에 따라 실시간 변동 (1초 단위로도 달라질 수 있음).")
 
 
 tools.register_tool(
     tools.Tool("rate_convert",
-               "USDT↔원 실시간 시세 변환 (업비트 기준). amount=금액, unit='usdt'(테더→원) 또는 'krw'(원→테더). "
-               "'500테더 얼마' '백만원이면 몇 테더' 같은 환율 질문에.",
+               "USDT↔원 실시간 시세·변환. 빗썸·업비트·구글(국제시장가) 현재가와 김프를 소수점 그대로(반올림 X) 주고, "
+               "amount 를 변환(빗썸 기준)해 줌. amount=금액, unit='usdt'(테더→원) 또는 'krw'(원→테더). "
+               "'500테더 얼마' '백만원이면 몇 테더' '테더 시세' 같은 질문에. 결과의 숫자를 그대로 전해 ('확인 불가'라 하지 말 것).",
                {"amount": {"type": "number", "description": "금액"},
                 "unit": {"type": "string", "enum": ["usdt", "krw"], "description": "usdt=테더 기준, krw=원 기준"}},
                ["amount"], t_rate, Role.MEMBER, where="any"),

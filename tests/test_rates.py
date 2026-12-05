@@ -152,6 +152,22 @@ async def current_line_lists_three_as_google_label():
 
 
 @test
+async def won_format_keeps_decimals_no_rounding():
+    assert rates._won(1316.73) == "1,316.73", rates._won(1316.73)   # 반올림 X
+    assert rates._won(1378.0) == "1,378"                             # 정수는 소수점 생략
+    assert rates._won(1316.5) == "1,316.5"
+    assert rates._won(9646000.0) == "9,646,000"
+
+
+@test
+async def current_line_shows_decimals_for_google():
+    c = FakeClient(bithumb=1378, upbit=1377, coingecko=1316.73)
+    _reset(c)
+    line = await rates.current_line()
+    assert "1,316.73" in line and "1,317" not in line, line   # 구글가 소수점 그대로 (반올림 X)
+
+
+@test
 async def current_line_shows_kimchi_premium():
     c = FakeClient(bithumb=1378, upbit=1377, coingecko=1316)
     _reset(c)
@@ -320,12 +336,33 @@ async def fast_reply_user_cooldown():
 
 # ── AI 도구 ───────────────────────────────────────────────
 @test
+async def convert_block_shows_both_bases():
+    c = FakeClient(bithumb=1378, upbit=1377, coingecko=1317)
+    _reset(c)
+    b = await rates.convert_block(300, "u2k")
+    assert "빗썸가 기준" in b and "413,400원" in b, b   # 300×1378
+    assert "구글가 기준" in b and "395,100원" in b, b   # 300×1317
+    b2 = await rates.convert_block(30000, "k2u")        # 원→테더도 두 기준
+    assert b2.count("USDT") == 2, b2
+
+
+@test
+async def convert_block_google_only_when_domestic_down():
+    c = FakeClient(coingecko=1317, fail=("bithumb", "upbit"))
+    _reset(c)
+    b = await rates.convert_block(300, "u2k")
+    assert "구글가 기준" in b and "빗썸" not in b and "업비트" not in b, b
+
+
+@test
 async def ai_tool_rate_convert():
-    _reset(FakeClient(upbit=1346))
-    out = await rpanel.t_rate(None, {"amount": 500, "unit": "usdt"})
-    assert out.startswith("500 USDT는 약 673,000원 입니다."), out
+    _reset(FakeClient(bithumb=1378, upbit=1377, coingecko=1317))
+    out = await rpanel.t_rate(None, {"amount": 300, "unit": "usdt"})
+    assert "빗썸가 기준" in out and "413,400원" in out, out     # 두 기준 변환
+    assert "구글가 기준" in out and "395,100원" in out, out
+    assert "현재가" in out and "김프" in out, out               # 현재가+김프도
     out2 = await rpanel.t_rate(None, {"amount": 1_000_000, "unit": "krw"})
-    assert "원은 약" in out2 and "USDT" in out2, out2
+    assert "USDT" in out2, out2
     bad = await rpanel.t_rate(None, {"amount": "abc"})
     assert "필요" in bad
 

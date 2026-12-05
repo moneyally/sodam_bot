@@ -170,23 +170,50 @@ def _fmt_usdt(v: float) -> str:
     return f"{v:,.4f}".rstrip("0").rstrip(".")
 
 
+def _won(v: float) -> str:
+    """원화 — 반올림 없이 소수점까지 (정수면 소수점 생략). 구글가(코인게코)는 1316.73 처럼 소수 있음."""
+    return f"{v:,.2f}".rstrip("0").rstrip(".")
+
+
 def answer(amount: float, direction: str, rate: float, stale: bool = False) -> str:
     tail = TAIL + (" · 갱신 실패로 직전 값" if stale else "")
     if direction == "u2k":
-        return f"{_fmt_usdt(amount)} USDT는 약 {amount * rate:,.0f}원 입니다.{tail}"
-    return f"{amount:,.0f}원은 약 {_fmt_usdt(amount / rate)} USDT 입니다.{tail}"
+        return f"{_fmt_usdt(amount)} USDT는 약 {_won(amount * rate)}원 입니다.{tail}"
+    return f"{_won(amount)}원은 약 {_fmt_usdt(amount / rate)} USDT 입니다.{tail}"
 
 
 FAIL = "지금 시세를 못 가져왔어요 (거래소 응답 없음). 잠시 뒤 다시 해 줘."
 
 
+async def convert_block(amount: float, direction: str, note: bool = True) -> str | None:
+    """변환을 두 기준(빗썸가·구글가)으로 보여 줌. 예: 300테더 → 빗썸 413,400원 / 구글 395,100원.
+    둘 다 못 가져오면 None. note=True 면 끝에 '· 참고용' 한 줄 (현재가 헤더와 같이 쓸 땐 False)."""
+    rows = await all_rates()
+    dom_name = "빗썸" if rows.get("빗썸") is not None else ("업비트" if rows.get("업비트") is not None else None)
+    bases: list[tuple[str, float]] = []
+    if dom_name:
+        bases.append((f"🟢 {dom_name}가 기준", rows[dom_name]))      # 국내(거래소)
+    if rows.get("코인게코") is not None:
+        bases.append(("🌐 구글가 기준", rows["코인게코"]))            # 국제시장가
+    if not bases:
+        return None
+    head = f"👉 {_fmt_usdt(amount)} USDT" if direction == "u2k" else f"👉 {_won(amount)}원"
+    lines = [head]
+    for label, rate in bases:
+        val = f"{_won(amount * rate)}원" if direction == "u2k" else f"{_fmt_usdt(amount / rate)} USDT"
+        lines.append(f"{label}  <b>{val}</b>")
+    if note:
+        lines.append("<i>· 참고용</i>")
+    return "\n".join(lines)
+
+
 async def reply_for(text: str, *, strict: bool) -> str | None:
-    """입력 → 답 문자열 (매칭 안 되면 None). 명령·훅·AI 공통."""
+    """입력 → 답 문자열 (매칭 안 되면 None). 명령·훅·AI 공통. 변환은 빗썸·구글 두 기준."""
     q = parse_query(text, strict=strict)
     if q is None:
         return None
-    rate, stale = await get_rate()
-    return FAIL if rate is None else answer(*q, rate, stale)
+    block = await convert_block(*q, note=True)
+    return block or FAIL
 
 
 async def current_line() -> str:
@@ -203,7 +230,7 @@ async def current_line() -> str:
         kimp = ""
         if name != "코인게코" and g and g > 0:   # 국내가가 국제가보다 몇 % 비싼가
             kimp = f"  <i>(김프 {(v - g) / g * 100:+.1f}%)</i>"
-        lines.append(f"{label}  <b>{v:,.0f}원</b>{kimp}")
+        lines.append(f"{label}  <b>{_won(v)}원</b>{kimp}")
     lines.append("<i>· 참고용</i>")
     return "\n".join(lines)
 
@@ -288,15 +315,16 @@ async def c_rate(ctx) -> None:
     if not argstr:
         await ctx.reply(await current_line())
         return
-    conv = await reply_for(argstr, strict=False)
-    if conv is None:
+    q = parse_query(argstr, strict=False)
+    if q is None:
         await ctx.reply("예: <code>.시세 50테더</code> · <code>.시세 100만원</code> · <code>.시세</code>(현재가)")
         return
-    head = await current_line()           # 변환할 때도 3개(빗썸·업비트·구글)+김프 헤더 같이
-    if head == FAIL:                       # 시세 자체를 못 가져오면 변환 결과만
-        await ctx.reply(conv)
+    head = await current_line()                      # 변환할 때도 3개(빗썸·업비트·구글)+김프 헤더 같이
+    block = await convert_block(*q, note=(head == FAIL))
+    if block is None:
+        await ctx.reply(FAIL)
         return
-    await ctx.reply(f"{head}\n\n👉 {conv}")
+    await ctx.reply(block if head == FAIL else f"{head}\n\n{block}")
 
 
 def register_commands() -> None:
