@@ -94,21 +94,21 @@ async def sane_rejects_out_of_range():
 # ── 캐시·폴백·sanity ──────────────────────────────────────
 @test
 async def cache_avoids_second_external_call():
-    c = FakeClient(upbit=1346)
+    c = FakeClient(bithumb=1346)
     _reset(c)
     r1, s1 = await rates.get_rate()
     r2, s2 = await rates.get_rate()
     assert r1 == 1346.0 and r2 == 1346.0 and not s1 and not s2
-    assert c.calls.count(rates.UPBIT) == 1, "60초 캐시 → 두 번째는 외부 호출 안 함"
+    assert c.calls.count(rates.BITHUMB) == 1, "60초 캐시 → 두 번째는 외부 호출 안 함"
 
 
 @test
-async def falls_back_to_bithumb_when_upbit_down():
-    c = FakeClient(upbit=1346, bithumb=1345, fail=("upbit",))
+async def falls_back_to_upbit_when_bithumb_down():
+    c = FakeClient(upbit=1346, bithumb=1345, fail=("bithumb",))
     _reset(c)
     r, _ = await rates.get_rate()
-    assert r == 1345.0, "업비트 실패 → 빗썸"
-    assert any("upbit" in u for u in c.calls) and any("bithumb" in u for u in c.calls)
+    assert r == 1346.0, "빗썸 실패 → 업비트"
+    assert any("bithumb" in u for u in c.calls) and any("upbit" in u for u in c.calls)
 
 
 @test
