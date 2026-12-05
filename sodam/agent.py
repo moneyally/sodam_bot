@@ -656,6 +656,13 @@ class _Escalate(Exception):
         self.reason, self.done = reason, list(done or [])
 
 
+def _is_pass(text: str) -> bool:
+    """끼어들기 '안 함' 신호(PASS)를 그대로 뱉었나 — 부른 글(call/follow)엔 이게 나가면 안 됨.
+    (2026-12 딜버 C지점: 작은 모델이 부른 글에 'PASS' 만 답해 방에 그대로 나감)."""
+    t = (text or "").strip().strip(' .!?"\'·…').upper()
+    return t == "PASS"
+
+
 # 결과를 도구가 방에 직접 올리는 도구 (ctx.quiet = AI 답은 안 보냄). 한 라운드가 이것들뿐이면 다음 AI 호출은 버려질 답만 쓰니
 # 부르지 않음 (서버 14일: 끝말잇기 24·음성방 20·영상 34·선택지 16·포인트 9번 — 매번 1번씩 헛호출).
 TERMINAL = frozenset({"start_game", "game_control", "point_game", "voice_call", "make_video", "ask_choice", "copy_sticker"})
@@ -780,6 +787,11 @@ async def _attempt(ctx: ToolCtx, run: agentlog.Run, messages: list, lane: str, p
                     raise _Escalate(f"tool {c.function.name}", done)
         if not calls:
             text = msg.content or ""
+            if _is_pass(text) and not chime:   # 끼어들기 신호(PASS)를 부른 글에 그대로 뱉은 오작동
+                run.event("pass_guard", lane=lane)
+                if light:
+                    raise _Escalate("pass", done)   # 큰 모델이 처음부터 제대로
+                return ""                           # 큰 모델도 PASS면 리터럴 'PASS' 대신 아무 말도 안 보냄
             if steer is not None and steer.pending:   # 답하는 사이 이어 보낸 말 → 그것까지 보고 다시 (답은 한 번)
                 messages.append({"role": "assistant", "content": text})
                 continue
