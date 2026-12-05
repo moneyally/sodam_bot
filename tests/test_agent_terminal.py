@@ -202,5 +202,37 @@ async def tool_that_failed_to_post_still_answers():
         restore_timers(old)
 
 
+# ── 부른 글에 'PASS'(끼어들기 신호) 오작동 막기 (2026-12 딜버 C지점) ──────────
+@test
+async def light_pass_on_addressed_escalates_to_heavy():
+    """작은 모델이 부른 글에 'PASS' 만 뱉으면 → 리터럴 PASS 안 보내고 큰 모델로 올려 제대로 답."""
+    old = fast_timers()
+    try:
+        text = "소담아 안녕"
+        assert route.decide(route.Req(text, settings={}), light_model=LIGHT).lane == "light", "light 길이어야"
+        r = await room([reply("PASS"), reply("안녕하세요! 오늘도 화이팅이에요~")])
+        m = await r.say(JUNHO, text)
+        assert m.replies == ["안녕하세요! 오늘도 화이팅이에요~"], m.replies      # 리터럴 'PASS' 안 나감
+        calls = r.llm.of("chat")
+        assert len(calls) == 2 and calls[1]["model"] != LIGHT, calls          # 큰 모델로 올림
+        run = await last_run(r)
+        assert "pass_guard" in run["events"] and run["purpose"].endswith(":escalated"), run
+    finally:
+        restore_timers(old)
+
+
+@test
+async def heavy_pass_on_addressed_not_literal_pass():
+    """큰 모델까지 'PASS' 면 리터럴 PASS 는 안 보낸다 (handlers 가 무난한 폴백으로 대체)."""
+    old = fast_timers()
+    try:
+        r = await room([reply("PASS")], light="")        # 작은 모델 끔 → 큰 모델만
+        m = await r.say(JUNHO, "소담아 안녕")
+        assert m.replies and m.replies[0].strip().upper() != "PASS" and "PASS" not in m.replies[0], m.replies
+        assert "pass_guard" in (await last_run(r))["events"]
+    finally:
+        restore_timers(old)
+
+
 if __name__ == "__main__":
     run_all()
