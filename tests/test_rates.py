@@ -330,6 +330,35 @@ async def ai_tool_rate_convert():
     assert "필요" in bad
 
 
+class _Ctx:
+    def __init__(self, argstr):
+        self.argstr = argstr
+        self.replies = []
+
+    async def reply(self, t, **kw):
+        self.replies.append(t)
+
+
+@test
+async def command_conversion_includes_three_source_header():
+    _reset(FakeClient(bithumb=1378, upbit=1377, coingecko=1316))
+    ctx = _Ctx("7000테더")
+    await rates.c_rate(ctx)
+    r = ctx.replies[-1]
+    assert "빗썸가" in r and "업비트가" in r and "구글가" in r, r   # 3개 헤더
+    assert "김프" in r, r
+    assert "9,646,000원" in r and "👉" in r, r                      # 변환 결과도 (7000×1378)
+
+
+@test
+async def command_bare_shows_current_without_arrow():
+    _reset(FakeClient(bithumb=1378, upbit=1377, coingecko=1316))
+    ctx = _Ctx("")
+    await rates.c_rate(ctx)
+    r = ctx.replies[-1]
+    assert "빗썸가" in r and "👉" not in r, r
+
+
 @test
 async def command_registered():
     from sodam import commands
