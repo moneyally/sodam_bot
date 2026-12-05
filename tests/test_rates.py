@@ -49,6 +49,7 @@ class FakeClient:
 def _reset(client):
     rates._client = client
     rates._cache.update(rate=None, ts=0.0)
+    rates._all_cache.update(rows=None, ts=0.0)
     rates._last.clear()
 
 
@@ -127,6 +128,42 @@ async def serves_stale_within_5min_on_failure():
     rates._cache.update(rate=1300.0, ts=time.time() - 100)   # 100초 전 값 (TTL 지났지만 5분 안)
     r, s = await rates.get_rate()
     assert r == 1300.0 and s is True, "갱신 실패해도 5분 안 직전 값 (stale)"
+
+
+# ── 현재가 3개(빗썸·업비트·구글) ──────────────────────────
+@test
+async def all_rates_fetches_three_sources():
+    c = FakeClient(bithumb=1378, upbit=1377, coingecko=1316)
+    _reset(c)
+    d = await rates.all_rates()
+    assert d["빗썸"] == 1378.0 and d["업비트"] == 1377.0 and d["코인게코"] == 1316.0, d
+
+
+@test
+async def current_line_lists_three_as_google_label():
+    c = FakeClient(bithumb=1378, upbit=1377, coingecko=1316)
+    _reset(c)
+    line = await rates.current_line()
+    assert "빗썸가" in line and "1,378" in line, line
+    assert "업비트가" in line and "1,377" in line, line
+    assert "구글가" in line and "1,316" in line, line   # 코인게코가 아니라 '구글가'로
+    assert "코인게코" not in line, "화면엔 코인게코 글자 안 보임"
+    assert "참고용" in line
+
+
+@test
+async def current_line_skips_dead_source():
+    c = FakeClient(bithumb=1378, coingecko=1316, fail=("upbit",))
+    _reset(c)
+    line = await rates.current_line()
+    assert "빗썸가" in line and "구글가" in line and "업비트" not in line, line
+
+
+@test
+async def current_line_all_dead_is_fail():
+    c = FakeClient(fail=("upbit", "bithumb", "coingecko"))
+    _reset(c)
+    assert await rates.current_line() == rates.FAIL
 
 
 # ── 그룹 훅 (rate_enabled 게이트) ─────────────────────────
