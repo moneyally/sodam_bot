@@ -4,8 +4,8 @@
   (방 설정 rate_enabled 켜진 방만, 그룹 메시지 훅). 오탐 방지: 메시지 전체가 "숫자+단위"일 때만.
 - `.시세`(별칭 환율·rate): 인자 있으면 변환, 없으면 현재가 "1 USDT = N원". 설정과 무관하게 명령은 항상 됨 (1:1 도).
 - AI 도구 rate_convert (panels/rates.py 에서 등록) — "소담아 500테더 얼마야".
-- 시세 = 업비트 KRW-USDT(주) → 빗썸(폴백) → 코인게코. 전역 60초 캐시(외부 호출 분당 1회 = 레이트리밋 0.2%).
-  업비트 약관상 '복제·배포'는 회색지대라 **참고용**으로만 표시, 지어내지 않음(sanity 800~2500원 밖·전부 실패면 "확인 불가").
+- 시세 = 빗썸 USDT_KRW(주) → 업비트(폴백) → 코인게코. 전역 60초 캐시(외부 호출 분당 1회 = 레이트리밋 0.2%).
+  거래소 약관상 '복제·배포'는 회색지대라 **참고용**으로만 표시, 지어내지 않음(sanity 800~2500원 밖·전부 실패면 "확인 불가").
   업비트는 Origin 헤더 붙이면 느려지므로 안 붙인다.
 """
 from __future__ import annotations
@@ -31,7 +31,7 @@ MIN_KRW, MAX_KRW = 800.0, 2500.0     # 말도 안 되는 값 버리기 (오픈�
 CACHE_TTL = 60                        # 전역 캐시(초) — 외부 호출을 분당 1회로
 STALE_OK = 300                        # 갱신 실패해도 이 안이면 직전 값 (초)
 TIMEOUT = 5.0
-TAIL = " (업비트 기준·참고용)"
+TAIL = " (빗썸 기준·참고용)"
 
 register_setting("rate_enabled", False, "💱 시세 조회")   # 토글 (bool) — UI 는 panels/rates.py register_toggle
 
@@ -75,11 +75,11 @@ async def _fetch_coingecko(c: httpx.AsyncClient) -> float | None:
     return _sane(r.json()["tether"]["krw"])
 
 
-SOURCES = (("업비트", _fetch_upbit), ("빗썸", _fetch_bithumb), ("코인게코", _fetch_coingecko))
+SOURCES = (("빗썸", _fetch_bithumb), ("업비트", _fetch_upbit), ("코인게코", _fetch_coingecko))
 
 
 async def fetch_rate() -> float | None:
-    """외부 거래소에서 한 번 가져오기 (업비트→빗썸→코인게코 폴백). 캐시 안 씀."""
+    """외부 거래소에서 한 번 가져오기 (빗썸→업비트→코인게코 폴백). 캐시 안 씀."""
     c = await _get_client()
     for name, fn in SOURCES:
         try:
