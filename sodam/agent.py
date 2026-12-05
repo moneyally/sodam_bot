@@ -252,6 +252,9 @@ _COUNT = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(?:명|개|번|건|회|%)")
 _NUM = re.compile(r"\d[\d,]*(?:\.\d+)?")
 NUMBER_NOTE = ("검사: 답에 적은 숫자 {nums} 가 이번에 조회한 도구 결과에 없습니다. 도구 결과에 있는 숫자로 고치세요. "
                "도구 결과의 숫자로 직접 계산한 값이면 그대로 두고, 추측한 숫자면 빼고 답하세요.")
+# 'PASS'는 아무도 안 불렀을 때(끼어들기)만 쓰는 신호 — 부른 글에 이걸 뱉으면 막는다 (2026-12 딜버 C지점 등).
+PASS_NOTE = ("검사: 방금 'PASS'라고만 답했습니다. 지금은 사용자가 당신을 직접 부른 상황이라 PASS 를 쓰면 안 됩니다. "
+             "'PASS'는 아무도 부르지 않았을 때(끼어들기)에만 쓰는 신호입니다. 요청에 맞춰 직접 짧게 답하세요.")
 # 해 달라는데 도구 없이 '이렇게 넣으시면 됩니다' 로 방법만 말한 답 (코덱스 지시문: '해결책을 메시지로 내놓는 건 나쁘다, 실제로 해라').
 # 서버 실수 #2250 '텔레그램으로 해줘' → '이렇게 넣으시면 됩니다' · #2185 '다시 해주라' → '다시 잡으시면 됩니다'
 _ADVICE = re.compile(r"(하|넣|바꾸|고치|잡|쓰|적|빼|올리|보내|만드|지우|키우|줄이)(시면|으시면)\s?(됩니다|돼요|되세요|돼|될\s?거|좋)|"
@@ -749,7 +752,7 @@ async def _attempt(ctx: ToolCtx, run: agentlog.Run, messages: list, lane: str, p
             messages.append({"role": "user", "content": STEER_NOTE + wrap("request", text, nonce())})
             run.trigger = agentlog.clip(f"{run.trigger} + {text}", agentlog.TRIGGER_CHARS)
 
-    used = checked = num_checked = read = wrote = False   # wrote = 조회 아닌 도구를 실제로 부름 ('했다' 검사 기준)
+    used = checked = num_checked = read = wrote = pass_retried = False   # wrote = 조회 아닌 도구를 실제로 부름 ('했다' 검사 기준)
     results: list[str] = []                  # 이번 실행의 도구 결과 (숫자 검사용)
     done: list[str] = []                     # light 가 실행한 쓰기 도구 (올려 보낼 때 heavy 에 알림)
     usd0 = run.usd_micro - run.media_micro   # 이 길에서 쓴 요금만 상한에 셈 (올려 보낸 heavy 가 light 몫 때문에 바로 끝나지 않게)
@@ -790,8 +793,12 @@ async def _attempt(ctx: ToolCtx, run: agentlog.Run, messages: list, lane: str, p
             if _is_pass(text) and not chime:   # 끼어들기 신호(PASS)를 부른 글에 그대로 뱉은 오작동
                 run.event("pass_guard", lane=lane)
                 if light:
-                    raise _Escalate("pass", done)   # 큰 모델이 처음부터 제대로
-                return ""                           # 큰 모델도 PASS면 리터럴 'PASS' 대신 아무 말도 안 보냄
+                    raise _Escalate("pass", done)   # 작은 모델 → 큰 모델이 처음부터 제대로
+                if not pass_retried:                # 큰 모델도 PASS → '직접 답해' 한 번만 더 시킴
+                    pass_retried = True
+                    messages += [{"role": "assistant", "content": text}, {"role": "system", "content": PASS_NOTE}]
+                    continue
+                return ""                           # 그래도 PASS면 리터럴 'PASS' 대신 빈 답(handlers 무난한 폴백)
             if steer is not None and steer.pending:   # 답하는 사이 이어 보낸 말 → 그것까지 보고 다시 (답은 한 번)
                 messages.append({"role": "assistant", "content": text})
                 continue

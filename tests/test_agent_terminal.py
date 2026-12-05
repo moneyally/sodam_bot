@@ -222,14 +222,27 @@ async def light_pass_on_addressed_escalates_to_heavy():
 
 
 @test
-async def heavy_pass_on_addressed_not_literal_pass():
-    """큰 모델까지 'PASS' 면 리터럴 PASS 는 안 보낸다 (handlers 가 무난한 폴백으로 대체)."""
+async def heavy_pass_retries_then_answers():
+    """큰 모델이 PASS 면 '직접 답해' 한 번 더 시켜 제대로 답하게 (리터럴 PASS X)."""
     old = fast_timers()
     try:
-        r = await room([reply("PASS")], light="")        # 작은 모델 끔 → 큰 모델만
+        r = await room([reply("PASS"), reply("안녕하세요! 반가워요~")], light="")   # 작은 모델 끔 → 큰 모델만
         m = await r.say(JUNHO, "소담아 안녕")
-        assert m.replies and m.replies[0].strip().upper() != "PASS" and "PASS" not in m.replies[0], m.replies
+        assert m.replies == ["안녕하세요! 반가워요~"], m.replies      # 다시 시켜 진짜 답
+        assert len(r.llm.of("chat")) == 2                            # 딱 한 번만 더
         assert "pass_guard" in (await last_run(r))["events"]
+    finally:
+        restore_timers(old)
+
+
+@test
+async def heavy_pass_twice_falls_back_not_literal():
+    """다시 시켜도 PASS 면 리터럴 대신 무난한 폴백 (PASS 글자 노출 금지)."""
+    old = fast_timers()
+    try:
+        r = await room([reply("PASS"), reply("PASS")], light="")
+        m = await r.say(JUNHO, "소담아 안녕")
+        assert m.replies and "PASS" not in m.replies[0], m.replies
     finally:
         restore_timers(old)
 
