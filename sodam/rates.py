@@ -2,7 +2,7 @@
 
 - 방에서 `50테더`·`249 usdt`·`150000원`·`100만원`·`5만테더` 처럼 치면 소담이 바로 변환해서 답한다
   (방 설정 rate_enabled 켜진 방만, 그룹 메시지 훅). 오탐 방지: 메시지 전체가 "숫자+단위"일 때만.
-- `.시세`(별칭 환율·rate): 인자 있으면 변환, 없으면 현재가 "1 USDT = N원". 설정과 무관하게 명령은 항상 됨 (1:1 도).
+- `.시세`(별칭 환율·rate): 인자 있으면 변환, 없으면 현재가 3개(빗썸·업비트·구글=국제시장가). 설정과 무관하게 명령은 항상 됨 (1:1 도).
 - AI 도구 rate_convert (panels/rates.py 에서 등록) — "소담아 500테더 얼마야".
 - 시세 = 빗썸 USDT_KRW(주) → 업비트(폴백) → 코인게코. 전역 60초 캐시(외부 호출 분당 1회 = 레이트리밋 0.2%).
   거래소 약관상 '복제·배포'는 회색지대라 **참고용**으로만 표시, 지어내지 않음(sanity 800~2500원 밖·전부 실패면 "확인 불가").
@@ -40,6 +40,12 @@ _lock = asyncio.Lock()
 _client: httpx.AsyncClient | None = None
 _last: dict[tuple[int, int], float] = {}   # (방,사람) → 마지막 답 시각 (도배 방지)
 USER_GAP = 2.0
+
+# `.시세`(현재가)는 세 곳을 같이 보여 준다 (국내 거래소 2 + 국제시장가). 실측(2026-12-05): 빗썸 1378·업비트 1377·
+# 코인게코 1316.73 ≈ 구글 파이낸스 테더 1316.37 → 코인게코가 구글이 쓰는 글로벌 집계가라 '구글(국제시장가)' 로 표기.
+# 국내 거래소는 김치프리미엄으로 ~4% 비쌈. 변환(50테더→원)은 OTC 기준인 빗썸 1순위 그대로.
+_DISPLAY = (("빗썸", "🟢 빗썸가"), ("업비트", "🔵 업비트가"), ("코인게코", "🌐 구글가"))
+_all_cache: dict = {"rows": None, "ts": 0.0}
 
 
 async def _get_client() -> httpx.AsyncClient:
@@ -107,6 +113,28 @@ async def get_rate() -> tuple[float | None, bool]:
         return None, False
 
 
+async def all_rates() -> dict[str, float | None]:
+    """{소스이름: 원가 or None} — 세 곳 동시 조회, 60초 캐시. 현재가 3개 표시용 (변환은 get_rate 그대로)."""
+    now = time.time()
+    async with _lock:
+        if _all_cache["rows"] is not None and now - _all_cache["ts"] < CACHE_TTL:
+            return _all_cache["rows"]
+        c = await _get_client()
+
+        async def _one(fn):
+            try:
+                return await fn(c)
+            except Exception as e:   # noqa: BLE001 — 한 곳 실패해도 나머지는 보여 줌
+                log.warning("시세 소스 실패(현재가): %s", e)
+                return None
+
+        vals = await asyncio.gather(*(_one(fn) for _, fn in SOURCES))
+        rows = {name: v for (name, _), v in zip(SOURCES, vals)}
+        if any(v is not None for v in rows.values()):   # 전부 실패면 캐시 안 함 (지어내지 않음)
+            _all_cache["rows"], _all_cache["ts"] = rows, now
+        return rows
+
+
 # ── 입력 파싱 ─────────────────────────────────────────────
 _USDT_UNITS = ("usdt", "테더", "달러", "불", "tether")
 _KRW_UNITS = ("원", "won", "krw", "₩")
@@ -162,10 +190,17 @@ async def reply_for(text: str, *, strict: bool) -> str | None:
 
 
 async def current_line() -> str:
-    rate, stale = await get_rate()
-    if rate is None:
+    """현재가 — 빗썸·업비트·구글(국제) 세 줄. 살아있는 소스만. 전부 실패면 FAIL."""
+    rows = await all_rates()
+    if not any(v is not None for v in rows.values()):
         return FAIL
-    return f"💱 지금 <b>1 USDT = {rate:,.0f}원</b>{TAIL}" + (" · 갱신 실패로 직전 값" if stale else "")
+    lines = ["💱 <b>지금 1 USDT 시세</b>"]
+    for name, label in _DISPLAY:
+        v = rows.get(name)
+        if v is not None:
+            lines.append(f"{label}  <b>{v:,.0f}원</b>")
+    lines.append("<i>· 참고용</i>")
+    return "\n".join(lines)
 
 
 # ── 즉답 (호칭·'얼마'가 붙어도 AI 안 거치고 코드로) ────────
