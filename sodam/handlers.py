@@ -58,6 +58,8 @@ from .panels import chatrank as _chatrank  # noqa: E402
 _chatrank.register_commands()   # .순위 (방장이 꾸민 채팅 순위)
 from . import rates as _rates  # noqa: E402
 _rates.register_commands()      # .시세 · .환율 (USDT↔원 실시간)
+from . import trontx as _trontx  # noqa: E402  (AI 도구 track_tx 등록도 import 때)
+_trontx.register_commands()     # .트젝 · .추적 (트론 USDT 거래 추적)
 from .panels import summon as _summon  # noqa: E402
 _summon.register_commands()     # .집합 (선택형 소집)
 from .panels import rankboost as _rankboost  # noqa: E402
