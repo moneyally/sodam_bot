@@ -668,7 +668,7 @@ def _is_pass(text: str) -> bool:
 
 # 결과를 도구가 방에 직접 올리는 도구 (ctx.quiet = AI 답은 안 보냄). 한 라운드가 이것들뿐이면 다음 AI 호출은 버려질 답만 쓰니
 # 부르지 않음 (서버 14일: 끝말잇기 24·음성방 20·영상 34·선택지 16·포인트 9번 — 매번 1번씩 헛호출).
-TERMINAL = frozenset({"start_game", "game_control", "point_game", "voice_call", "make_video", "ask_choice", "copy_sticker"})
+TERMINAL = frozenset({"start_game", "game_control", "point_game", "voice_call", "make_video", "ask_choice", "copy_sticker", "track_tx"})
 SHOW_TERMINAL = frozenset({"chat_stats", "lookup_user"})   # show=true(표·카드를 방에 그대로 올림)일 때만 끝 도구
 SHOW_DEFAULT = frozenset({"lookup_user"})   # show 를 안 주면 true (조회 카드가 기본)
 ACTION_TERMINAL = {"attendance": {"checkin", "scratch", "fortune"}}   # 이 action 일 때만 결과를 방에 직접 올림
