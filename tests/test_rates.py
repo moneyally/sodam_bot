@@ -66,6 +66,24 @@ async def parse_both_directions_and_scale():
 
 
 @test
+async def parse_korean_scale_units():
+    """'천·백·십' 자릿수 조합 (2026-12 오너: 천원단위 안 먹힘)."""
+    P = lambda t: rates.parse_query(t, strict=True)   # noqa: E731
+    assert P("3천원") == (3000.0, "k2u"), P("3천원")
+    assert P("천원") == (1000.0, "k2u")
+    assert P("1만3천원") == (13000.0, "k2u")
+    assert P("3만5천원") == (35000.0, "k2u")
+    assert P("5백테더") == (500.0, "u2k")
+    assert P("십원") == (10.0, "k2u")
+    assert P("만원") == (10000.0, "k2u")
+    assert P("1.5만원") == (15000.0, "k2u")
+    assert P("1만3천5백원") == (13500.0, "k2u")
+    assert rates._parse_amount("1억2천만") == 120000000.0
+    # 숫자 없는 엉뚱한 한글은 안 걸림 (오탐 방지)
+    assert P("삼천포 갈래") is None and P("천천히 해") is None
+
+
+@test
 async def parse_ignores_plain_chat():
     for t in ("안녕하세요", "50명", "밥 50000원 먹었어", "테더 언제 사", "ㅋㅋ 50"):
         assert rates.parse_query(t, strict=True) is None, t

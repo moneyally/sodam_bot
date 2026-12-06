@@ -139,10 +139,40 @@ async def all_rates() -> dict[str, float | None]:
 _USDT_UNITS = ("usdt", "테더", "달러", "불", "tether")
 _KRW_UNITS = ("원", "won", "krw", "₩")
 _UNIT_RE = "|".join(re.escape(u) for u in (*_USDT_UNITS, *_KRW_UNITS))
-# 숫자 + (만|억) + 단위. strict=True 면 메시지 전체가 이것뿐일 때만 (오탐 방지).
-_BODY = rf"([\d,]+(?:\.\d+)?)\s*(만|억)?\s*({_UNIT_RE})"
+# 금액(숫자 + 한글 자릿수 억·만·천·백·십 조합) + 단위. strict=True 면 메시지 전체가 이것뿐일 때만 (오탐 방지).
+# 예전엔 만·억만 돼서 '3천원'·'1만3천원'·'5백테더' 가 안 먹혔음 (2026-12 오너).
+_BODY = rf"((?:[\d,]+(?:\.\d+)?|[억만천백십])+)\s*({_UNIT_RE})"
 _RE_STRICT = re.compile(rf"^\s*{_BODY}\s*[?!.]*$", re.I)
 _RE_LOOSE = re.compile(_BODY, re.I)
+
+
+def _parse_amount(s: str) -> float | None:
+    """'3천'·'1만3천'·'70만'·'5백'·'십'·'1.5만'·'13,000' → 숫자. 한글 자릿수(억만천백십) 조합 지원."""
+    s = s.replace(",", "").replace(" ", "")
+    if not s:
+        return None
+    if re.fullmatch(r"\d+(?:\.\d+)?", s):   # 순수 숫자
+        return float(s)
+    toks = re.findall(r"\d+(?:\.\d+)?|[억만천백십]", s)
+    if not toks or "".join(toks) != s:      # 알 수 없는 글자 섞이면 거절
+        return None
+    total = man = low = 0.0
+    num: float | None = None
+    for t in toks:
+        if t == "억":
+            total += ((man + low + (num or 0)) or 1) * 10 ** 8
+            man = low = 0.0
+            num = None
+        elif t == "만":
+            man += ((low + (num or 0)) or 1) * 10 ** 4
+            low = 0.0
+            num = None
+        elif t in ("천", "백", "십"):
+            low += (num if num is not None else 1) * {"천": 1000, "백": 100, "십": 10}[t]
+            num = None
+        else:
+            num = float(t)
+    return total + man + low + (num or 0)
 
 
 def parse_query(text: str, *, strict: bool) -> tuple[float, str] | None:
@@ -152,16 +182,10 @@ def parse_query(text: str, *, strict: bool) -> tuple[float, str] | None:
     m = (_RE_STRICT.match if strict else _RE_LOOSE.search)(text.strip())
     if not m:
         return None
-    try:
-        amount = float(m.group(1).replace(",", ""))
-    except ValueError:
+    amount = _parse_amount(m.group(1))
+    if amount is None or amount <= 0:
         return None
-    scale = m.group(2)
-    if scale == "만":
-        amount *= 10_000
-    elif scale == "억":
-        amount *= 100_000_000
-    unit = m.group(3).lower()
+    unit = m.group(2).lower()
     direction = "k2u" if unit in _KRW_UNITS else "u2k"
     return amount, direction
 
