@@ -101,6 +101,24 @@ async def short_follow_up_gets_the_last_exchange():
 
 
 @test
+async def long_referential_follow_up_gets_context():
+    """20자 넘는 긴 후속말이라도 '그런데…/다른…/그 방식은…' 으로 시작하면 앞 주고받음을 붙인다
+    (social._CONTINUE 와 큐 맞춤 — 예전엔 긴 '그런데/다른/그 방식' 후속말에 맥락이 안 붙었음)."""
+    r = await Room().open(settings={"ai_memory": False})
+    await r.join(ME)
+    await r.db._write("INSERT INTO ai_turns(chat_id, user_id, ts, via, request, answer, bot_msg_id) VALUES(?,?,?,?,?,?,?)",
+                      (r.CHAT, ME.id, int(time.time()) - 120, "call", "질문", "줌 네온 별빛으로 해봤어", None))
+    tz = r.svc.cfg.tz
+    for req in ("그런데 아까 네가 말한 그 방식으로 하면 비용이 얼마나 더 드는지 궁금해",
+                "다른 느낌으로 이번엔 완전히 새로 하나 더 만들어서 보여줄 수 있을까 부탁할게",
+                "그 방식은 좀 별로인 것 같은데 더 잔잔한 걸로 바꿔서 다시 해줄래 길게 설명도"):
+        assert await memory.last_exchange(r.db, r.CHAT, ME.id, req, tz), req
+    # 긴 데다 이어짐 신호도 없는 새 질문은 여전히 안 붙임
+    assert await memory.last_exchange(r.db, r.CHAT, ME.id,
+                                      "오늘 서울 날씨 어때 비 온다던데 우산 챙겨야 할지 알려줄래", tz) == ""
+
+
+@test
 async def last_exchange_skips_old_turns_and_replies():
     r = await Room().open(settings={"ai_memory": False})
     await r.join(ME)
