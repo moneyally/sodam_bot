@@ -333,6 +333,133 @@ async def on_message(svc, bot, msg, role) -> None:
 hooks.add_group_message_hook(on_message)
 
 
+# ── 다른 코인 (트론 TRX 등) — .시세(USDT) 와 별개, 같은 3소스·표시 틀 재사용 ──
+# USDT 경로(위)는 하나도 안 건드린다. 코인마다 거래소 심볼·단위·sanity 범위만 다르다.
+_COIN_UNITS = {"trx": ("trx", "트론", "트론코인", "트륵", "tron")}
+COIN_CFG = {
+    "trx": {"name": "TRX", "label": "트론", "upbit": "KRW-TRX", "bithumb": "TRX_KRW", "cg": "tron",
+            "lo": 50.0, "hi": 5000.0},   # TRX 는 수백 원대 → USDT sanity(800~2500) 와 다름
+}
+_coin_cache: dict = {}   # coin → {"rows":…, "ts":…}
+
+
+def _sane_range(v, lo: float, hi: float) -> float | None:
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return v if lo <= v <= hi else None
+
+
+async def _coin_rates(coin: str) -> dict:
+    """{소스: 원가 or None} — 그 코인 세 곳 동시 조회, 60초 캐시 (코인별)."""
+    cfg = COIN_CFG[coin]
+    now = time.time()
+    cache = _coin_cache.setdefault(coin, {"rows": None, "ts": 0.0})
+    async with _lock:
+        if cache["rows"] is not None and now - cache["ts"] < CACHE_TTL:
+            return cache["rows"]
+        c = await _get_client()
+
+        async def one(kind: str):
+            try:
+                if kind == "빗썸":
+                    r = await c.get(f"https://api.bithumb.com/public/ticker/{cfg['bithumb']}")
+                    r.raise_for_status()
+                    return _sane_range(r.json()["data"]["closing_price"], cfg["lo"], cfg["hi"])
+                if kind == "업비트":
+                    r = await c.get(f"https://api.upbit.com/v1/ticker?markets={cfg['upbit']}")
+                    r.raise_for_status()
+                    return _sane_range(r.json()[0]["trade_price"], cfg["lo"], cfg["hi"])
+                r = await c.get(f"https://api.coingecko.com/api/v3/simple/price?ids={cfg['cg']}&vs_currencies=krw")
+                r.raise_for_status()
+                return _sane_range(r.json()[cfg["cg"]]["krw"], cfg["lo"], cfg["hi"])
+            except Exception as e:   # noqa: BLE001
+                log.warning("코인 시세 실패 %s %s: %s", coin, kind, e)
+                return None
+
+        vals = await asyncio.gather(one("빗썸"), one("업비트"), one("코인게코"))
+        rows = dict(zip(("빗썸", "업비트", "코인게코"), vals))
+        if any(v is not None for v in rows.values()):
+            cache["rows"], cache["ts"] = rows, now
+        return rows
+
+
+def _coin_parse(text: str, coin: str) -> tuple[float, str] | None:
+    units = "|".join(re.escape(u) for u in (*_COIN_UNITS[coin], *_KRW_UNITS))
+    m = re.search(rf"((?:[\d,]+(?:\.\d+)?|[억만천백십])+)\s*({units})", (text or "").strip(), re.I)
+    if not m:
+        return None
+    amount = _parse_amount(m.group(1))
+    if amount is None or amount <= 0:
+        return None
+    return amount, ("k2u" if m.group(2).lower() in _KRW_UNITS else "u2k")
+
+
+async def coin_line(coin: str) -> str:
+    cfg = COIN_CFG[coin]
+    rows = await _coin_rates(coin)
+    if not any(v is not None for v in rows.values()):
+        return FAIL
+    g = rows.get("코인게코")
+    lines = [f"💎 <b>지금 1 {cfg['name']} 시세</b>"]
+    for name, label in _DISPLAY:
+        v = rows.get(name)
+        if v is None:
+            continue
+        kimp = f"  <i>(김프 {(v - g) / g * 100:+.1f}%)</i>" if (name != "코인게코" and g and g > 0) else ""
+        lines.append(f"{label}  <b>{_won(v)}원</b>{kimp}")
+    lines.append("<i>· 참고용</i>")
+    return "\n".join(lines)
+
+
+async def coin_convert(amount: float, direction: str, coin: str, note: bool = True) -> str | None:
+    cfg = COIN_CFG[coin]
+    rows = await _coin_rates(coin)
+    dom = "빗썸" if rows.get("빗썸") is not None else ("업비트" if rows.get("업비트") is not None else None)
+    bases: list[tuple[str, float]] = []
+    if dom:
+        bases.append((f"🟢 {dom}가 기준", rows[dom]))
+    if rows.get("코인게코") is not None:
+        bases.append(("🌐 구글가 기준", rows["코인게코"]))
+    if not bases:
+        return None
+    head = f"👉 {_fmt_usdt(amount)} {cfg['name']}" if direction == "u2k" else f"👉 {_won(amount)}원"
+    lines = [head]
+    for label, rate in bases:
+        val = f"{_won(amount * rate)}원" if direction == "u2k" else f"{_fmt_usdt(amount / rate)} {cfg['name']}"
+        lines.append(f"{label}  <b>{val}</b>")
+    if note:
+        lines.append("<i>· 참고용</i>")
+    return "\n".join(lines)
+
+
+async def coin_lookup(coin: str, text: str) -> str:
+    """현재가(금액 없음) 또는 현재가 헤더 + 두 기준 변환(금액 있음)."""
+    q = _coin_parse(text, coin)
+    if q is None:
+        return await coin_line(coin)
+    head = await coin_line(coin)
+    block = await coin_convert(*q, coin, note=(head == FAIL))
+    if block is None:
+        return FAIL
+    return block if head == FAIL else f"{head}\n\n{block}"
+
+
+# ── .트론 명령 (TRX, 설정 무관·1:1 도) ────────────────────
+async def c_tron(ctx) -> None:
+    arg = (ctx.argstr or "").strip()
+    # 맨 숫자(.트론 100)는 '트론 100개'로 봄 (단위 없으면 변환 안 되니)
+    if arg and _coin_parse(arg, "trx") is None and _parse_amount(arg.replace(",", "")) is not None:
+        arg += "트론"
+    now = time.time()
+    key = (ctx.chat_id, ctx.user.id)
+    if now - _last.get(key, 0.0) < USER_GAP:
+        return
+    _last[key] = now
+    await ctx.reply(await coin_lookup("trx", arg))
+
+
 # ── .시세 명령 (설정 무관·1:1 도) ─────────────────────────
 async def c_rate(ctx) -> None:
     argstr = (ctx.argstr or "").strip()
@@ -358,6 +485,9 @@ def register_commands() -> None:
         return
     cmd = commands.Cmd(("시세", "환율", "rate"), c_rate, Role.MEMBER,
                        usage="50테더 | 100만원 | (없으면 현재가)", help="USDT↔원 실시간 시세", group="일반", dm_ok=True)
-    commands.COMMANDS.append(cmd)
-    for name in cmd.names:
-        commands._INDEX.setdefault(name.lower(), cmd)
+    tron = commands.Cmd(("트론", "trx", "트론시세"), c_tron, Role.MEMBER,
+                        usage="100트론 | 10만원 | (없으면 현재가)", help="TRX(트론)↔원 실시간 시세", group="일반", dm_ok=True)
+    commands.COMMANDS += [cmd, tron]
+    for c in (cmd, tron):
+        for name in c.names:
+            commands._INDEX.setdefault(name.lower(), c)
