@@ -36,6 +36,7 @@ menu.register_hub(HubItem(61, "rt", lambda s: f"💱 시세 조회 {'✅' if s.g
 
 # ── AI 도구 ───────────────────────────────────────────────
 async def t_rate(ctx: tools.ToolCtx, a: dict) -> str:
+    import re as _re
     raw = str(a.get("amount", "")).replace(",", "").strip()
     try:
         amount = float(raw)
@@ -43,6 +44,13 @@ async def t_rate(ctx: tools.ToolCtx, a: dict) -> str:
         return "amount(숫자)가 필요함."
     unit = str(a.get("unit", "usdt")).lower()
     direction = "k2u" if unit in ("krw", "원", "won") else "u2k"
+    coin = str(a.get("coin", "usdt")).lower()
+    if coin == "trx":   # 트론 — USDT 와 같은 틀, 코인만 다름
+        head = _re.sub(r"</?[^>]+>", "", await rates.coin_line("trx"))
+        block = _re.sub(r"</?[^>]+>", "", await rates.coin_convert(amount, direction, "trx", note=False) or "")
+        if not block:
+            return rates.FAIL
+        return (f"{head}\n{block}\n숫자는 반올림 없이 소수점 그대로. 빗썸가·구글가(국제) 두 기준. 실시간 변동.")
     rows = await rates.all_rates()
     if not any(v is not None for v in rows.values()):
         return rates.FAIL
@@ -63,10 +71,11 @@ async def t_rate(ctx: tools.ToolCtx, a: dict) -> str:
 
 tools.register_tool(
     tools.Tool("rate_convert",
-               "USDT↔원 실시간 시세·변환. 빗썸·업비트·구글(국제시장가) 현재가와 김프를 소수점 그대로(반올림 X) 주고, "
-               "amount 를 변환(빗썸 기준)해 줌. amount=금액, unit='usdt'(테더→원) 또는 'krw'(원→테더). "
-               "'500테더 얼마' '백만원이면 몇 테더' '테더 시세' 같은 질문에. 결과의 숫자를 그대로 전해 ('확인 불가'라 하지 말 것).",
+               "USDT(테더)·TRX(트론) 실시간 시세·변환. 빗썸·업비트·구글(국제시장가) 현재가와 김프를 소수점 그대로(반올림 X) 주고, "
+               "amount 를 변환해 줌. amount=금액, unit='usdt'(코인→원) 또는 'krw'(원→코인), coin='usdt'(기본) 또는 'trx'(트론). "
+               "'500테더 얼마' '트론 100개 얼마' '트론 시세' 같은 질문에. 결과의 숫자를 그대로 전해 ('확인 불가'라 하지 말 것).",
                {"amount": {"type": "number", "description": "금액"},
-                "unit": {"type": "string", "enum": ["usdt", "krw"], "description": "usdt=테더 기준, krw=원 기준"}},
+                "unit": {"type": "string", "enum": ["usdt", "krw"], "description": "usdt=코인 기준, krw=원 기준"},
+                "coin": {"type": "string", "enum": ["usdt", "trx"], "description": "usdt=테더(기본), trx=트론"}},
                ["amount"], t_rate, Role.MEMBER, where="any"),
     read_only=True)

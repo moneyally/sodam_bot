@@ -414,11 +414,78 @@ async def command_bare_shows_current_without_arrow():
     assert "빗썸가" in r and "👉" not in r, r
 
 
+# ── 트론(TRX) — .트론 ────────────────────────────────────
+class CoinFake:
+    """코인별 fake — 코인게코 응답 키가 코인마다 다름(tron)."""
+    def __init__(self, bithumb=None, upbit=None, cg=None, cg_id="tron", fail=()):
+        self.bithumb, self.upbit, self.cg, self.cg_id, self.fail = bithumb, upbit, cg, cg_id, set(fail)
+        self.calls = []
+
+    async def get(self, url):
+        self.calls.append(url)
+        if "bithumb" in url:
+            if "bithumb" in self.fail:
+                raise RuntimeError("x")
+            return FakeResp({"data": {"closing_price": self.bithumb}})
+        if "upbit" in url:
+            if "upbit" in self.fail:
+                raise RuntimeError("x")
+            return FakeResp([{"trade_price": self.upbit}])
+        if "coingecko" in self.fail:
+            raise RuntimeError("x")
+        return FakeResp({self.cg_id: {"krw": self.cg}})
+
+
+def _reset_coin(client):
+    rates._client = client
+    rates._coin_cache.clear()
+    rates._last.clear()
+
+
+@test
+async def tron_parse_units_and_bare_number():
+    assert rates._coin_parse("100트론", "trx") == (100.0, "u2k")
+    assert rates._coin_parse("5천트론", "trx") == (5000.0, "u2k")
+    assert rates._coin_parse("10만원", "trx") == (100_000.0, "k2u")
+    assert rates._coin_parse("trx 50", "trx") is None          # 단위 뒤 숫자 아님
+    assert rates._coin_parse("안녕", "trx") is None
+
+
+@test
+async def tron_current_line_three_sources():
+    _reset_coin(CoinFake(bithumb=405, upbit=404, cg=388))
+    line = await rates.coin_line("trx")
+    assert "TRX" in line and "405원" in line and "404원" in line, line
+    assert "388원" in line and "구글가" in line and "김프" in line, line
+
+
+@test
+async def tron_convert_both_bases():
+    _reset_coin(CoinFake(bithumb=400, upbit=401, cg=380))
+    b = await rates.coin_convert(100, "u2k", "trx")
+    assert "빗썸가 기준" in b and "40,000원" in b, b          # 100×400
+    assert "구글가 기준" in b and "38,000원" in b, b          # 100×380
+    b2 = await rates.coin_convert(40000, "k2u", "trx")
+    assert b2.count("TRX") == 2, b2
+
+
+@test
+async def tron_lookup_current_vs_convert():
+    _reset_coin(CoinFake(bithumb=400, upbit=401, cg=380))
+    cur = await rates.coin_lookup("trx", "")
+    assert "지금 1 TRX 시세" in cur and "👉" not in cur, cur
+    _reset_coin(CoinFake(bithumb=400, upbit=401, cg=380))
+    conv = await rates.coin_lookup("trx", "100트론")
+    assert "지금 1 TRX 시세" in conv and "👉" in conv and "40,000원" in conv, conv
+
+
 @test
 async def command_registered():
     from sodam import commands
     assert any(c.fn is rates.c_rate for c in commands.COMMANDS), ".시세 명령 등록됨"
     assert "시세" in commands._INDEX and "환율" in commands._INDEX
+    assert any(c.fn is rates.c_tron for c in commands.COMMANDS), ".트론 명령 등록됨"
+    assert "트론" in commands._INDEX and "trx" in commands._INDEX
 
 
 if __name__ == "__main__":
