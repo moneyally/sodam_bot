@@ -554,6 +554,8 @@ async def _run(ctx: ToolCtx, run: agentlog.Run, *, style_key: str, notes: dict, 
                    and not ctx.quiet and ctx.request_msg is not None else None)
     if ctx.media_intent == "ambiguous" and "make_video" not in allowed:
         ctx.media_intent = "ump"
+    if lane.why == "stuck":                  # 막힌/불만 사용자 → '아까랑 다르게 접근' 쪽지 (route.STUCK_NOTE, 돈 0)
+        messages.append({"role": "system", "content": route.STUCK_NOTE})
     base = list(messages)                    # 올려 보낼 때 처음부터 (light 가 본 도구 결과·답은 버림)
     started, deadline = time.monotonic(), DEADLINE["dm" if ctx.chat_id > 0 else "group"]
     if lane.lane in ("light", "banter"):

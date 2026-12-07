@@ -76,6 +76,20 @@ def signals_media_dm_banter_modes_and_off():
     assert d("안녕", mode="chime").lane == "light"                             # 끼어들기
 
 
+@test
+def stuck_routes_to_heavy():
+    d = lambda text, **kw: route.decide(route.Req(text, **kw), light_model=LIGHT)  # noqa: E731
+    for t in ("또 안 되잖아 몇 번째야", "자꾸 엉뚱한 거 주네", "아니 그거 말고", "그게 아니라니까", "답답하네 진짜", "왜 안 돼"):
+        r = d(t)
+        assert r.lane == "heavy" and r.why == "stuck", (t, r)
+    # 막힘이 말싸움(mirror)보다 우선 — 짜증난 반복은 농담받이 아니라 제대로 도와야
+    mirror = {"ai_comeback": "mirror"}
+    assert d("소담아 병신아 또 안 되잖아", settings=mirror).why == "stuck"
+    # 평범한 '다시 그려줘'는 stuck 아님 (do 신호)
+    assert d("다시 그려줘").why != "stuck"
+    assert route.STUCK_NOTE and "다른" in route.STUCK_NOTE
+
+
 async def _room(llm, *, think="off", light=LIGHT, settings=None):
     from sodam import vision
     vision._RECENT.clear()      # 같은 프로세스의 앞 테스트 모듈이 같은 방 ID 로 남긴 '방금 사진' 기억 (run_all --jobs 묶음에서 실패하던 것)
@@ -90,6 +104,20 @@ async def _room(llm, *, think="off", light=LIGHT, settings=None):
 
 async def _last_run(r):
     return await r.db._one("SELECT purpose, status, steps FROM agent_runs ORDER BY id DESC LIMIT 1")
+
+
+@test
+async def stuck_injects_note_into_messages():
+    old = fast_timers()
+    try:
+        r = await _room(ScriptedLLM([reply("미안, 이번엔 다르게 해볼게")]))
+        await r.say(JUNHO, "소담아 또 안 되잖아 몇 번째야")
+        calls = r.llm.of("chat")
+        assert calls, "chat 호출 있어야"
+        joined = " ".join(str(m.get("content", "")) for m in calls[0]["messages"])
+        assert route.STUCK_NOTE in joined, "막힘 쪽지가 모델 입력에 주입돼야"
+    finally:
+        restore_timers(old)
 
 
 @test
