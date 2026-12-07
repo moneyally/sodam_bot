@@ -78,6 +78,13 @@ MEDIA_MARK = re.compile(r"\[(사진|영상|이미지|GIF|동그라미|스티커|
 # 욕 섞인 진짜 부탁 ('ㅅㅂ 채팅순위나 보여줘') — 말싸움 길(도구 없음)로 보내지 않고 도구 있는 길로 (2026-10-06)
 _ASK = re.compile(r"(보여|알려|찾아|불러|틀어|만들어|그려|가져와|읽어|검색해|조회해|정리해)\s?(줘|주|봐|와)|순위|통계|일정|날씨|시세|환율")
 _LINK = re.compile(r"https?://|t\.me/|www\.", re.I)                            # 이보다 긴 요청 = 설명이 많은 일일 때가 많음
+# 막힘·불만·반복 (같은 걸 또 묻는데 안 풀림) → 작은 모델에 또 맡기면 또 실패 → 큰 모델로 + '다르게 접근' 쪽지.
+# yua reasoning 의 confused/looping 아이디어를 소담식으로 (코드 판정, 돈 0). '다시/하나 더'(continue)와 달리 '짜증·반복 실패' 신호만.
+_STUCK = re.compile(
+    r"(또|자꾸|계속)\s*(안|못|틀|엉뚱|같|딴)|몇\s*번째|왜\s*안\s*(돼|되|됨|해)|안\s*된다*잖|안\s*되+잖|"
+    r"똑같은\s*(말|답|거|소리)|말귀|못\s*알아들|답답(해|하|네|함)|아니\s*그?거?\s*말고|그게\s*아니(라|고|잖)")
+STUCK_NOTE = ("사용자가 같은 걸 반복하거나 답답해하는 상황이다. 아까와 똑같은 방식으로 또 답하지 말고, "
+              "다른 접근으로 실제로 해결해라. 정말 못 하면 솔직히 안 되는 이유와 다음 방법을 짧게 말해라.")
 
 
 @dataclass
@@ -97,6 +104,7 @@ Signal = tuple[str, Callable[[Req], bool], str]
 SIGNALS: list[Signal] = [
     ("media", lambda r: r.has_media, "heavy"),
     ("continue", lambda r: r.recent_heavy and len(r.request) <= 40 and bool(_FOLLOW.search(r.request)), "heavy"),
+    ("stuck", lambda r: r.mode in ("call", "follow") and bool(_STUCK.search(r.request)), "heavy"),  # 막힘·불만·반복 → 큰 모델
     ("choice", lambda r: r.request.startswith("(선택"), "heavy"),              # 선택 버튼으로 이어진 일 (askchoice)
     ("dm_manage", lambda r: r.in_dm and r.role >= Role.ADMIN, "heavy"),       # 1:1 관리자·오너 = 운영 일
     ("do", lambda r: bool(_DO.search(r.request)), "heavy"),
