@@ -79,6 +79,9 @@ dbmod.register_schema(   # 재인코딩 내성 지문 (dHash, 16진 문자열)
 dbmod.register_schema(
     "CREATE TABLE IF NOT EXISTS nsfw_alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER, user_id INTEGER, "
     "msg_id INTEGER, name TEXT, file_uid TEXT, set_name TEXT, score REAL, deleted INTEGER, done TEXT, ts INTEGER)")
+# set_name 은 스티커팩 차단 기능과 함께 나중에 추가된 칸 → 그전에 만들어진 DB(메인 등)는 CREATE IF NOT EXISTS 가 안 고치므로
+# 시작 때 자동 ALTER (2026-12-09: 'table nsfw_alerts has no column named set_name' 반복 오류 — 메인 DB 가 옛 스키마였음)
+dbmod.register_columns("nsfw_alerts", {"set_name": "TEXT"})
 
 
 def media_obj(msg):
