@@ -382,5 +382,30 @@ async def burst_lowers_threshold_for_mosaic():
     assert fourth.deleted, "우르르 올리면 기준 낮춰 조각도 잡음"
 
 
+@test
+async def old_nsfw_alerts_db_is_migrated_to_have_set_name():
+    """set_name 없이 만들어진 예전 nsfw_alerts(메인 DB 가 그랬음) 도 시작 때 자동으로 칸이 생겨 INSERT 된다
+    (2026-12-09 'table nsfw_alerts has no column named set_name' 반복 오류 재발 방지 — register_columns)."""
+    r = Room()
+    await r.open(admins=(ADMIN,))
+    db = r.svc.db
+
+    def old_schema(c):   # set_name 없는 옛 스키마로 다시 만든다
+        c.execute("DROP TABLE nsfw_alerts")
+        c.execute("CREATE TABLE nsfw_alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER, user_id INTEGER, "
+                  "msg_id INTEGER, name TEXT, file_uid TEXT, score REAL, deleted INTEGER, done TEXT, ts INTEGER)")
+    await db.atomic(old_schema)
+    have = {row["name"] for row in await db._all("PRAGMA table_info(nsfw_alerts)")}
+    assert "set_name" not in have, "옛 스키마 흉내 성공"
+
+    await db._migrate()   # 시작 때 도는 컬럼 migration
+    have = {row["name"] for row in await db._all("PRAGMA table_info(nsfw_alerts)")}
+    assert "set_name" in have, "register_columns 가 set_name 을 자동 추가해야 함"
+
+    await db._write("INSERT INTO nsfw_alerts(chat_id, set_name, ts) VALUES(?,?,?)", (-1, "pack_x", 1))
+    row = await db._one("SELECT set_name FROM nsfw_alerts WHERE chat_id=-1")
+    assert row and row["set_name"] == "pack_x", "migration 뒤 set_name INSERT 성공"
+
+
 if __name__ == "__main__":
     run_all()
