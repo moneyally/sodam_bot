@@ -173,6 +173,25 @@ async def tool_photo_mode():
 
 
 @test
+async def photo_tiles_request_slices_into_many():
+    """🧩 사진 + '조각/타일' → 한 장이 아니라 여러 타일로 썰어 팩 (이어 치면 큰 그림 복원).
+    (2026-12-10 오너: ATM 배너 던지고 '조각 타일 만들어' 했는데 100 하나로만 나왔음.)"""
+    db, svc, bot = await world()
+    c = ctx(svc, bot)
+    c.image = Attached(photo_png(), "image/png", MEM.id)
+    out = await TE.t_make_emoji(c, {"source": "photo", "tiles": "3x2"})   # 6조각
+    assert "addemoji" in out, out
+    p = await EP.packs(db, MEM.id, "static")
+    assert p and p[0]["count"] == 6, ("한 장이 아니라 6조각이어야", p, out)
+    # tiles 안 주면 예전처럼 한 장 (프사 이모지)
+    c2 = ctx(svc, bot, uid=MEM.id + 1)
+    c2.image = Attached(photo_png(), "image/png", MEM.id + 1)
+    await TE.t_make_emoji(c2, {"source": "photo"})
+    p2 = await EP.packs(db, MEM.id + 1, "static")
+    assert p2 and p2[0]["count"] == 1, ("tiles 없으면 한 장", p2)
+
+
+@test
 async def daily_cap_blocks():
     db, svc, bot = await world()
     day = _dt.datetime.now(svc.cfg.tz).strftime("%Y-%m-%d")

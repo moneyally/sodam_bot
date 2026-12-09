@@ -12,6 +12,7 @@ import logging
 import re
 from datetime import datetime
 
+from PIL import Image
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters, User
 from telegram.error import TelegramError
 
@@ -35,6 +36,33 @@ _MOTION_MAP = {"sweep": "shine", "빛쓸기": "shine", "shine": "shine", "flow":
                "pulse": "pulse", "flicker": "flicker", "네온": "flicker", "shimmer": "shimmer", "rock": "rock",
                "flip": "flip", "뒤집기": "flip", "뒤집": "flip"}
 _ANIM_MOTIONS = set(_MOTION_MAP) | {"gif", "움직", "애니", "영상", "동영상", "animate", "animated"}
+
+# ── 🧩 사진 → 조각(타일) 썰기 (cssfx, PIL·크로미움 불필요) ───────────────────────
+# 손님이 '조각·타일·여러개·잘라·전광판' 이라 하면 사진 한 장을 100×100 격자로 썰어 여러 이모지로 (이어 치면 큰 그림 복원).
+_TILE_WORDS = re.compile(r"조각|타일|여러\s*개|여러장|잘라|쪼개|나눠|전광판|배너")
+
+
+def _tile_grid(ctx: ToolCtx, a: dict, img: Image.Image) -> tuple[int, int] | None:
+    """조각/타일 요청이면 (cols, rows), 아니면 None. 'NxM' 지정 또는 사진 비율로 자동 (타일 대략 정사각)."""
+    t = str(a.get("tiles") or "").strip()
+    m = re.match(r"(\d+)\s*[xX×]\s*(\d+)", t)
+    if m:
+        return max(1, min(cssfx.MAX_COLS, int(m.group(1)))), max(1, min(cssfx.MAX_ROWS, int(m.group(2))))
+    want = bool(t) and t.lower() not in ("single", "one", "1", "no", "off", "")
+    if not want:
+        rm = getattr(ctx, "request_msg", None)
+        txt = ((getattr(rm, "text", "") or getattr(rm, "caption", "") or "")) if rm else ""
+        want = bool(_TILE_WORDS.search(txt))
+    if not want:
+        return None
+    ar = img.width / max(1, img.height)
+    if ar >= 2.5:                               # 진짜 가로 전광판 → 한 줄
+        return min(cssfx.MAX_COLS, max(3, round(ar * 2))), 1
+    # 나머지(정사각·세로·보통): 타일 대략 정사각 + 디테일 살게 ~16~20조각 (레퍼런스 수준)
+    target = 18
+    cols = max(2, min(cssfx.MAX_COLS, round((target * ar) ** 0.5)))
+    rows = max(2, min(cssfx.MAX_ROWS, round(cols / max(ar, 0.1))))
+    return cols, rows
 register_setting("emoji_daily", 5, "하루 커스텀 이모지 만들기(개)", range_=(0, 30))   # 0 = 끔. 글자는 비용 거의 0, 사진은 하루 한도만
 MAX_TILES = 24
 FIRST_MAX = 50                      # createNewStickerSet 한 번에 올리는 최대
@@ -307,9 +335,18 @@ async def t_make_emoji(ctx: ToolCtx, a: dict) -> str:
             src, err = await source_photo(ctx, a)
             if not src:
                 return err or "원본 사진이 없어요."
-            img = await asyncio.to_thread(emojifx.image_to_emoji, src)
-            webps, preview, count = [emojifx.to_webp(img)], img, 1
-            title = str(a.get("title") or "소담 이모지")
+            big = Image.open(io.BytesIO(src)).convert("RGBA")
+            grid = _tile_grid(ctx, a, big)
+            if grid:                                     # 🧩 조각: 사진을 격자로 썰어 여러 타일 (이어 치면 큰 그림)
+                cols, rows = grid
+                fit = (cssfx.billboard_fit(big, cols, rows) if rows == 1 else cssfx.grid_fit(big, cols, rows))
+                webps = [cssfx.to_webp(t) for t in cssfx.slice_grid(fit)]
+                preview, count = fit, len(webps)
+                title = str(a.get("title") or "소담 조각")
+            else:                                        # 단일: 배경 빼고 100×100 한 장 (프사 이모지)
+                img = await asyncio.to_thread(emojifx.image_to_emoji, src)
+                webps, preview, count = [emojifx.to_webp(img)], img, 1
+                title = str(a.get("title") or "소담 이모지")
         else:
             text = str(a.get("text", "")).strip()
             if not text:
@@ -372,6 +409,8 @@ _EDESC = ("커스텀 이모지(채팅 글자 옆에 붙여 쓰는 100×100 프�
           "'제휴업체 이모지 만들어'·'🔥HOT 금색 이모지'·'일루왕 움직이는 이모지'·'내 프사로 이모지'. source='text'(기본)면 text 를 한 글자씩 타일로 "
           "style(gold 금속·chrome·fire·neon·glass)·frame(gold 금테·silver·neon·none)로 꾸밈. source='photo'면 "
           "photo_of(이 방 누구 프사)·붙은·답장한 사진의 배경을 빼서 한 장. "
+          "🧩 손님이 사진을 '조각·타일·여러개로 잘라·전광판' 으로 만들라고 하면 tiles 를 넣어라 → 사진을 100×100 격자로 썰어 "
+          "여러 이모지로 (이어 치면 큰 그림 복원). 안 넣으면 사진은 한 장짜리 이모지. "
           "🎬 손님이 'GIF·움직이는·움짤·뒤집기·빛나게' 라고 하면 motion 을 넣어라 → 움직이는(동영상) 이모지가 됨. "
           "누구나 쓸 수 있고 하루 한도가 있다(emoji_daily). 쓰는 사람은 텔레그램 프리미엄 필요. "
           "여러 글자는 이모지 칸에서 이어 치면 한 줄 배너가 됨. 스티커(512)와 다름(이모지는 글 속에 붙음).")
@@ -379,6 +418,7 @@ EMOJI_TOOL = Tool("make_emoji", _EDESC,
                   {"text": {"type": "string", "description": "글자 모드: 타일로 만들 글자/단어 (한 글자당 한 타일, 최대 24자). 기호·?·!·HOT 도 됨"},
                    "source": {"type": "string", "enum": ["text", "photo"], "description": "text(기본, 글자 꾸미기) 또는 photo(사진 배경 빼서 이모지)"},
                    "photo_of": {"type": "string", "description": "photo 모드: 이 방 멤버 프사로 — 이름·@아이디·ID (없으면 붙은·답장한 사진 > 요청자 프사)"},
+                   "tiles": {"type": "string", "description": "🧩 사진을 조각으로 썰기 (photo 모드). 손님이 '조각·타일·여러개·전광판' 이라 하면 'auto'(비율대로 자동) 또는 'NxM'(예 '6x2' = 가로6 세로2). 안 주면 사진 한 장짜리 이모지"},
                    "style": {"type": "string", "enum": list(STYLES), "description": "글자 스타일. 손님이 느낌(금색·크롬·불·네온·유리)을 말했을 때만 넣어라 — 안 말했으면 생략하면 소담이 방에 스타일 버튼을 띄워 물어본다"},
                    "motion": {"type": "string", "enum": ["flip", "sweep", "flow", "pulse", "flicker", "shimmer", "rock"],
                               "description": "🎬 움직임(글자 모드만). 손님이 'GIF·움직이는·움짤' 이라 하면 넣어라 → 동영상 이모지. flip=순차 뒤집기·sweep=빛이 쓸고감·flow=색 흐름·pulse=빛남·flicker=네온 깜빡. 안 말했으면 생략(정지)"},
