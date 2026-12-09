@@ -11,28 +11,55 @@ MAX_LINE = 16            # 한 줄 글자 수 (DGPT 와 같음)
 MAX_CONTENT = 4          # 내용 줄 최대
 
 # ── 템플릿 값 라이브러리 (번호 → 값) ──────────────────────────────────────
-# grad=금속 세로 그라데이션(반사띠 포함) · accent=*강조* 글자색 · effect=기본 움직임
+# 재질(style): chrome(금속 반사·뒤 입체) · glass(반투명 유리·Frutiger Aero) · holo(홀로그램 무지개)
+# name 빼고 전부 cssfx 렌더 스펙 키(style·grad/glassGrad·stroke·glow…·effect) → title_spec 이 그대로 넘김.
+# accent = *강조* 글자색(멀티줄 레이아웃용). 새 템플릿 = 여기 한 줄 (재질은 3종 조합).
 TEMPLATES: dict[int, dict] = {
-    1: {"name": "🔴 레드 크롬", "font": "BlackHanSans", "effect": "shine", "accent": "#ff5252",
+    # ── 크롬 (금속) ──
+    1: {"name": "🔴 레드 크롬", "style": "chrome", "font": "BlackHanSans", "effect": "shine", "accent": "#ff5252",
         "grad": "#ffffff 0%,#ffe0e0 12%,#ff8f8f 26%,#ff3d3d 40%,#ffffff 49%,#ffd0d0 52%,#ff2626 60%,#c20000 78%,#6e0000 100%",
         "stroke": "3px #2a0505", "depth": 8, "depthColor": "#6a0000", "glow": 13, "glowColor": "rgba(255,70,70,.55)"},
-    2: {"name": "👑 로열 골드", "font": "BlackHanSans", "effect": "shine", "accent": "#ffd23a",
+    2: {"name": "👑 로열 골드", "style": "chrome", "font": "BlackHanSans", "effect": "shine", "accent": "#ffd23a",
         "grad": "#fffef2 0%,#fff3b0 16%,#ffe25a 32%,#f6c417 46%,#fffbe8 50%,#f2bc12 56%,#b8891c 76%,#6a4e12 100%",
         "stroke": "3px #241a05", "depth": 8, "depthColor": "#4a3608", "glow": 12, "glowColor": "rgba(255,205,60,.5)"},
-    3: {"name": "🔵 블루 크롬", "font": "BlackHanSans", "effect": "shine", "accent": "#5aacff",
+    3: {"name": "🔵 블루 크롬", "style": "chrome", "font": "BlackHanSans", "effect": "shine", "accent": "#5aacff",
         "grad": "#ffffff 0%,#e6f3ff 14%,#8ec6ff 28%,#2e86ff 42%,#ffffff 49%,#bfe0ff 52%,#1a74ea 60%,#0a4bae 80%,#032256 100%",
         "stroke": "3px #04122e", "depth": 8, "depthColor": "#06234f", "glow": 13, "glowColor": "rgba(90,180,255,.55)"},
-    4: {"name": "💠 네온 판", "font": "BlackHanSans", "effect": "pulse", "accent": "#7dffd6",
-        "grad": "#ffffff 0%,#d9fff3 16%,#6effd0 34%,#15e6a8 50%,#eafff8 54%,#10c793 64%,#0a7d5c 84%,#044033 100%",
-        "stroke": "3px #022b20", "depth": 7, "depthColor": "#064a38", "glow": 16, "glowColor": "rgba(70,255,210,.6)"},
-    5: {"name": "🌌 퍼플 스페이스", "font": "BlackHanSans", "effect": "shine", "accent": "#c79bff",
-        "grad": "#ffffff 0%,#efe3ff 14%,#c79bff 30%,#9a5cff 46%,#ffffff 50%,#b78aff 56%,#7a33e6 70%,#3f1486 88%,#1c0640 100%",
-        "stroke": "3px #15062e", "depth": 8, "depthColor": "#2a0a52", "glow": 14, "glowColor": "rgba(170,100,255,.55)"},
-    6: {"name": "⚪ 실버 크롬", "font": "BlackHanSans", "effect": "shine", "accent": "#dfe8f5",
+    4: {"name": "⚪ 실버 크롬", "style": "chrome", "font": "BlackHanSans", "effect": "shine", "accent": "#dfe8f5",
         "grad": "#ffffff 0%,#eef3fa 16%,#b9c6d8 32%,#7e90a8 46%,#ffffff 50%,#aab8cc 56%,#6a7a90 74%,#38424f 100%",
         "stroke": "3px #171b22", "depth": 8, "depthColor": "#2a313b", "glow": 10, "glowColor": "rgba(200,215,235,.5)"},
+    # ── 글래스 (반투명 유리, 요즘 트렌드) ──
+    5: {"name": "💎 블루 글래스", "style": "glass", "font": "BlackHanSans", "effect": "pulse", "accent": "#2a6bff",
+        "glassGrad": "linear-gradient(180deg,rgba(255,255,255,.97) 0%,rgba(228,240,255,.82) 20%,rgba(150,190,255,.5) 46%,rgba(70,130,255,.42) 56%,rgba(30,80,220,.62) 100%)",
+        "glowCore": "#2a6bff", "stroke": "2px rgba(255,255,255,.55)", "glow": 16, "glowColor": "rgba(90,150,255,.55)"},
+    6: {"name": "🩷 핑크 글래스", "style": "glass", "font": "BlackHanSans", "effect": "pulse", "accent": "#ff4fa0",
+        "glassGrad": "linear-gradient(180deg,rgba(255,255,255,.97) 0%,rgba(255,232,244,.82) 20%,rgba(255,170,210,.5) 46%,rgba(255,110,175,.44) 56%,rgba(220,40,120,.62) 100%)",
+        "glowCore": "#ff5fae", "stroke": "2px rgba(255,255,255,.6)", "glow": 16, "glowColor": "rgba(255,130,190,.55)"},
+    7: {"name": "💚 민트 글래스", "style": "glass", "font": "BlackHanSans", "effect": "pulse", "accent": "#17d99a",
+        "glassGrad": "linear-gradient(180deg,rgba(255,255,255,.97) 0%,rgba(228,255,246,.82) 20%,rgba(150,255,215,.5) 46%,rgba(60,225,175,.44) 56%,rgba(10,160,115,.62) 100%)",
+        "glowCore": "#1fe3a6", "stroke": "2px rgba(255,255,255,.6)", "glow": 16, "glowColor": "rgba(80,240,195,.55)"},
+    # ── 홀로그램 (무지개, Y2K) ──
+    8: {"name": "🌈 홀로그램", "style": "holo", "font": "BlackHanSans", "effect": "flow", "accent": "#b98aff",
+        "grad": "#ff5fd2 0%,#9b6bff 22%,#58d7ff 44%,#5effc4 62%,#fff07a 80%,#ff7ad1 100%",
+        "stroke": "2px rgba(255,255,255,.7)", "glow": 15, "glowColor": "rgba(190,140,255,.6)"},
+    9: {"name": "🌌 퍼플 크롬", "style": "chrome", "font": "BlackHanSans", "effect": "shine", "accent": "#c79bff",
+        "grad": "#ffffff 0%,#efe3ff 14%,#c79bff 30%,#9a5cff 46%,#ffffff 50%,#b78aff 56%,#7a33e6 70%,#3f1486 88%,#1c0640 100%",
+        "stroke": "3px #15062e", "depth": 8, "depthColor": "#2a0a52", "glow": 14, "glowColor": "rgba(170,100,255,.55)"},
+    10: {"name": "💠 민트 크롬", "style": "chrome", "font": "BlackHanSans", "effect": "pulse", "accent": "#7dffd6",
+        "grad": "#ffffff 0%,#d9fff3 16%,#6effd0 34%,#15e6a8 50%,#eafff8 54%,#10c793 64%,#0a7d5c 84%,#044033 100%",
+        "stroke": "3px #022b20", "depth": 7, "depthColor": "#064a38", "glow": 16, "glowColor": "rgba(70,255,210,.6)"},
 }
-DEFAULT_TEMPLATE = 1
+DEFAULT_TEMPLATE = 2
+
+# 재질 설명 (주문 메뉴용)
+STYLE_LABEL = {"chrome": "금속", "glass": "유리", "holo": "무지개"}
+# 효과 사람말 이름 (주문 메뉴·안내)
+EFFECT_LABEL = {
+    "shine": "빛 흐름", "shimmer": "광택", "pulse": "숨쉬는 글로우", "blur": "흐림↔선명",
+    "flicker": "네온 깜빡", "flow": "색 흐름", "rock": "3D 흔들", "none": "정지",
+}
+EFFECTS = ("shine", "shimmer", "pulse", "blur", "flicker", "flow", "rock", "none")
+_RENDER_SKIP = {"name", "accent"}   # title_spec 이 템플릿에서 안 넘기는 키
 
 
 def template(n) -> dict:
@@ -136,12 +163,20 @@ def catalog_text() -> str:
 
 
 # ── 주문서 → 제목 렌더 spec (cssfx) ──────────────────────────────────────────
-def title_spec(order: dict, *, size: int = 200) -> dict | None:
+def render_spec(text: str, tmpl, *, size: int = 200, effect: str | None = None) -> dict:
+    """글자 + 템플릿 번호 → cssfx 렌더 스펙 (재질별 필드 전부 자동). effect 로 움직임 덮어쓰기."""
+    t = template(tmpl)
+    spec = {k: v for k, v in t.items() if k not in _RENDER_SKIP}   # style·grad/glassGrad·stroke·glow… 통째로
+    spec["text"] = strip_marks(text)[:MAX_LINE]
+    spec["size"] = size
+    if effect in EFFECTS:
+        spec["effect"] = effect
+    return spec
+
+
+def title_spec(order: dict, *, size: int = 200, effect: str | None = None) -> dict | None:
     """주문서의 상호(제목)를 템플릿 값으로 cssfx 스펙에. 제목 없으면 None. (멀티줄 배너 레이아웃은 다음 단계)"""
-    title = strip_marks(order.get("title") or "")
-    if not title:
+    title = order.get("title") or ""
+    if not strip_marks(title):
         return None
-    t = template(order.get("template"))
-    return {"text": title[:MAX_LINE], "size": size, "font": t["font"], "grad": t["grad"],
-            "stroke": t["stroke"], "depth": t["depth"], "depthColor": t["depthColor"],
-            "glow": t["glow"], "glowColor": t["glowColor"], "effect": t["effect"]}
+    return render_spec(title, order.get("template"), size=size, effect=effect or order.get("effect"))
