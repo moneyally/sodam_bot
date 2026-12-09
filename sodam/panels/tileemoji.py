@@ -6,18 +6,23 @@ t.me/addemoji 링크. 하드코딩 아님: text·style·frame·font 전부 값. 
 from __future__ import annotations
 
 import asyncio
+import html
 import io
+import logging
 import re
 from datetime import datetime
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters, User
 from telegram.error import TelegramError
 
-from .. import emojipack
+from .. import emojipack, menu
+from ..menu import PanelCtx, Screen
 from ..permissions import Role
 from ..settings import register_setting
 from ..stickerforge import banner, emoji as emojifx, layout, stylefx
 from ..tools import Tool, ToolCtx, register_tool
+
+log = logging.getLogger(__name__)
 
 STYLES = ("gold", "chrome", "fire", "neon", "glass")
 register_setting("emoji_daily", 5, "하루 커스텀 이모지 만들기(개)", range_=(0, 30))   # 0 = 끔. 글자는 비용 거의 0, 사진은 하루 한도만
@@ -32,6 +37,83 @@ FRAMES = {
     "none": None,
 }
 _HANGUL = re.compile(r"[가-힣㄰-㆏]")
+
+# 🧩 스타일 질문 카드 (2026-12-09 오너 '맥락 모르니 질문카드로 바로 주문'): 손님이 느낌(금색·크롬 등)을 안 말하면
+# 버튼을 띄우고, 누르면 그 스타일로 바로 제작. 모델 판단이 아니라 요청 글자로 코드가 판정 → 확실히 뜸.
+_STYLE_WORDS = re.compile(
+    r"금색|골드|gold|금속|metal|크롬|chrome|실버|은색|silver|불|파이어|fire|네온|neon|유리|글래스|glass|무지개", re.I)
+_STYLE_PICK = [("✨ 금색", "gold"), ("🔩 크롬", "chrome"), ("🔥 불", "fire"), ("🌈 네온", "neon"), ("💎 유리", "glass")]
+_PICK_TTL = 1800
+_TASKS: set = set()
+
+
+def _should_ask_style(ctx: ToolCtx, a: dict) -> bool:
+    """글자 모드인데 손님이 스타일 낱말을 안 썼으면(요청 글 기준) 버튼으로 물어본다. 버튼을 눌러 온 요청(_picked)은 바로 만든다."""
+    if a.get("_picked"):
+        return False
+    rm = getattr(ctx, "request_msg", None)
+    if rm is None:        # 요청 메시지가 없으면(내부 호출·음성 등) 답장할 카드도 못 올리니 묻지 않고 그대로 만든다
+        return False
+    txt = (getattr(rm, "text", None) or getattr(rm, "caption", None) or "")
+    return not _STYLE_WORDS.search(txt)
+
+
+async def _ask_style_card(ctx: ToolCtx, text: str, frame: str, emoji: str, a: dict) -> None:
+    svc, uid, cid = ctx.svc, ctx.caller.id, ctx.chat_id
+    base = {"c": cid, "u": uid, "n": (getattr(ctx.caller, "first_name", "") or "")[:40],
+            "un": getattr(ctx.caller, "username", None), "r": int(ctx.role),
+            "t": text[:MAX_TILES * 2], "fr": frame, "fo": a.get("font"), "em": emoji, "ti": a.get("title")}
+    rows: list = []
+    pair: list = []
+    try:
+        for label, st in _STYLE_PICK:
+            tok = await menu.lasting_token(svc, uid, cid, "emo_pick", {**base, "st": st}, _PICK_TTL)
+            pair.append(InlineKeyboardButton(label, callback_data=f"m:k:{tok}"))
+            if len(pair) == 3:
+                rows.append(pair)
+                pair = []
+        if pair:
+            rows.append(pair)
+        rm = getattr(ctx, "request_msg", None)
+        rid = getattr(rm, "message_id", None)
+        await ctx.bot.send_message(
+            cid, f"🧩 <b>{html.escape(text[:40])}</b> 이모지 — 어떤 느낌으로 만들까요?",
+            parse_mode="HTML", reply_markup=InlineKeyboardMarkup(rows),
+            reply_parameters=ReplyParameters(rid, allow_sending_without_reply=True) if rid else None)
+    except Exception as e:   # noqa: BLE001 — 카드 전송 실패해도 답은 죽지 않게
+        log.warning("emoji style card failed chat=%s: %s", cid, e)
+
+
+async def _emo_rerun(svc, bot, spec: dict) -> None:
+    """버튼으로 고른 스타일로 실제 제작 (뒤에서)."""
+    cid, uid = int(spec["c"]), int(spec["u"])
+    s = await svc.db.get_settings(cid)
+    caller = User(uid, spec.get("n") or "님", False, username=spec.get("un"))
+    ctx = ToolCtx(svc, bot, cid, caller, Role(int(spec.get("r", int(Role.MEMBER)))), s)
+    a = {"source": "text", "text": spec.get("t", ""), "style": spec.get("st"), "frame": spec.get("fr"),
+         "font": spec.get("fo"), "emoji": spec.get("em"), "title": spec.get("ti"), "_picked": True}
+    try:
+        await t_make_emoji(ctx, a)
+    except Exception:
+        log.exception("emoji pick rerun failed chat=%s", cid)
+
+
+async def t_style_pick(c: PanelCtx, spec) -> Screen:
+    """스타일 버튼을 누르면 그 스타일로 바로 제작 (요청한 사람만)."""
+    spec = spec if isinstance(spec, dict) else {}
+    if int(spec.get("u", 0) or 0) != c.uid:
+        return menu.EXPIRED
+    st = spec.get("st")
+    if st not in STYLES:
+        return menu.EXPIRED
+    task = asyncio.create_task(_emo_rerun(c.svc, c.bot, spec))
+    _TASKS.add(task)
+    task.add_done_callback(_TASKS.discard)
+    label = {s: lab for lab, s in _STYLE_PICK}.get(st, st)
+    return Screen(f"🧩 <b>{label}</b> 로 만드는 중…", None, toast=f"{label} 로 만들어요")
+
+
+menu.register_token_action("emo_pick", t_style_pick, need=menu.PUBLIC)
 
 
 def _font_for(ch: str, style: str) -> str:
@@ -161,6 +243,10 @@ async def t_make_emoji(ctx: ToolCtx, a: dict) -> str:
             text = str(a.get("text", "")).strip()
             if not text:
                 return "만들 글자(text)나 사진(source='photo')이 필요해요. 예: text='제휴업체' / '🔥HOT' / '?'"
+            if _should_ask_style(ctx, a):   # 손님이 느낌을 안 정함 → 스타일 버튼으로 물어본 뒤 만든다
+                await _ask_style_card(ctx, text, frame, emoji, a)
+                ctx.quiet = True
+                return ("스타일을 안 정해서 방에 스타일 버튼을 띄웠어요 (손님이 누르면 그 스타일로 바로 만들어져요). 한마디만 짧게.")
             font = a.get("font") if a.get("font") in {**layout.FONTS, **layout.DISPLAY_FONTS} else None
             spec = build_spec(text, style, frame, font)
             if not spec["layers"]:
@@ -220,7 +306,7 @@ EMOJI_TOOL = Tool("make_emoji", _EDESC,
                   {"text": {"type": "string", "description": "글자 모드: 타일로 만들 글자/단어 (한 글자당 한 타일, 최대 24자). 기호·?·!·HOT 도 됨"},
                    "source": {"type": "string", "enum": ["text", "photo"], "description": "text(기본, 글자 꾸미기) 또는 photo(사진 배경 빼서 이모지)"},
                    "photo_of": {"type": "string", "description": "photo 모드: 이 방 멤버 프사로 — 이름·@아이디·ID (없으면 붙은·답장한 사진 > 요청자 프사)"},
-                   "style": {"type": "string", "enum": list(STYLES), "description": "글자 스타일 (기본 gold)"},
+                   "style": {"type": "string", "enum": list(STYLES), "description": "글자 스타일. 손님이 느낌(금색·크롬·불·네온·유리)을 말했을 때만 넣어라 — 안 말했으면 생략하면 소담이 방에 스타일 버튼을 띄워 물어본다"},
                    "frame": {"type": "string", "enum": list(FRAMES), "description": "타일 테두리 배지 (기본 글자=gold·사진=none)"},
                    "font": {"type": "string", "description": "글꼴 (안 주면 한글=굵게·영문=스타일에 맞춰 자동)"},
                    "emoji": {"type": "string", "description": "이 이모지의 뜻(검색용 기준 이모지 1개, 기본 ⭐)"},
