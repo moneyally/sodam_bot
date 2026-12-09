@@ -281,5 +281,42 @@ async def emoji_off_blocks_members():
     assert "addemoji" in out2, out2
 
 
+@test
+async def animated_request_without_chromium_degrades_gracefully():
+    """🎬 움직이는 요청인데 서버에 크로미움이 아직 없으면 → 정지로 때우지 말고 '곧 됩니다' 안내 (팩 안 만듦).
+    (서버 테스트는 node/크로미움 설치 전에 도니까 이 경로가 깨지면 배포가 막힘.)"""
+    db, svc, bot = await world()
+    from sodam import cssfx
+    orig = cssfx.have_cssfx
+    cssfx.have_cssfx = lambda: False
+    try:
+        out = await TE.t_make_emoji(ctx(svc, bot), {"text": "일루왕", "motion": "flip"})
+    finally:
+        cssfx.have_cssfx = orig
+    assert "크로미움" in out, out
+    assert "addemoji" not in out, out                      # 팩 안 만들어짐
+    assert await db.counter(_dt.datetime.now(svc.cfg.tz).strftime("%Y-%m-%d"), 0, f"emo:{MEM.id}") == 0
+
+
+@test
+async def animated_request_makes_a_video_pack():
+    """🎬 motion 이 있으면 cssfx 움짤 타일 → 동영상(video) 팩으로 (정지 WEBP 아님). 라우팅만 검증 (렌더는 가짜)."""
+    db, svc, bot = await world()
+    from sodam import cssfx
+    oh, of = cssfx.have_cssfx, cssfx.make_flip_tiles
+
+    async def fake_flip(spec, cols, rows=1, **kw):
+        return [b"webmA", b"webmB", b"webmC"]
+    cssfx.have_cssfx = lambda: True
+    cssfx.make_flip_tiles = fake_flip
+    try:
+        out = await TE.t_make_emoji(ctx(svc, bot), {"text": "일루왕", "style": "gold", "motion": "flip"})
+    finally:
+        cssfx.have_cssfx, cssfx.make_flip_tiles = oh, of
+    assert "addemoji" in out and "움직이는" in out, out
+    assert len(await EP.packs(db, MEM.id, "video")) == 1    # 동영상 팩에 들어감
+    assert len(await EP.packs(db, MEM.id, "static")) == 0
+
+
 if __name__ == "__main__":
     run_all()

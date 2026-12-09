@@ -217,7 +217,8 @@ def _frames_to_webm(tiles: list[Image.Image], fps: int = _ANIM_FPS) -> bytes | N
 
 
 async def make_anim_tiles(spec: dict, cols: int, rows: int = 1, *, mode: str = "billboard") -> list[bytes] | None:
-    """효과 배너 → 타일별 애니 WebM 목록 (이모지 칸에서 이어 치면 움직이는 전광판). 실패면 None."""
+    """효과 배너 → 타일별 애니 WebM 목록 (이모지 칸에서 이어 치면 움직이는 전광판). 실패면 None.
+    배너 전체를 효과(shine·flow·pulse…)로 애니 렌더 → 썰기 → 효과가 타일에 걸쳐 '순차로' 지나감."""
     frames = await render_anim(spec)
     if not frames:
         return None
@@ -229,6 +230,44 @@ async def make_anim_tiles(spec: dict, cols: int, rows: int = 1, *, mode: str = "
     for i in range(n):
         tile_frames = [slice_grid(f)[i] for f in fitted]
         webm = _frames_to_webm(tile_frames)
+        if webm is None:
+            return None
+        out.append(webm)
+    return out
+
+
+# ── 순차 뒤집기 (타일마다 가로 flip, 열마다 타이밍 밀어서 왼→오 순차) ──────────────
+def _flip_frames(tile: Image.Image, col: int, *, n: int = 18, flip_len: int = 7, col_step: int = 2) -> list[Image.Image]:
+    """한 타일의 뒤집기 프레임 (가로 1→0→1 squeeze). 열(col)마다 시작을 밀어 전체가 순차로 뒤집히게."""
+    import math
+    start = (col * col_step) % n
+    frames: list[Image.Image] = []
+    for f in range(n):
+        d = (f - start) % n
+        if d < flip_len:
+            s = abs(math.cos((d / flip_len) * math.pi))     # 1→0→1
+            w = max(1, int(TILE * s))
+            cell = Image.new("RGBA", (TILE, TILE), (0, 0, 0, 0))
+            cell.alpha_composite(tile.resize((w, TILE), Image.LANCZOS), ((TILE - w) // 2, 0))
+            frames.append(cell)
+        else:
+            frames.append(tile)
+    return frames
+
+
+async def make_flip_tiles(spec: dict, cols: int, rows: int = 1, *, mode: str = "billboard",
+                          n: int = 18, flip_len: int = 7, col_step: int = 2) -> list[bytes] | None:
+    """정적 배너를 렌더 → 썰기 → 타일마다 '순차 뒤집기' WebM (오너 요청 효과). Chromium 정지 렌더 1번뿐이라 가볍다."""
+    png = await render_spec({**spec, "effect": "none"})
+    if not png:
+        return None
+    img = Image.open(io.BytesIO(png)).convert("RGBA")
+    fit = billboard_fit(img, cols, rows) if mode == "billboard" else grid_fit(img, cols, rows)
+    cols_n = fit.width // TILE
+    tiles = slice_grid(fit)
+    out: list[bytes] = []
+    for i, t in enumerate(tiles):
+        webm = _frames_to_webm(_flip_frames(t, i % cols_n, n=n, flip_len=flip_len, col_step=col_step))
         if webm is None:
             return None
         out.append(webm)
