@@ -212,6 +212,43 @@ async def tool_needs_dm_shows_open_button():
 
 
 @test
+async def vague_request_shows_style_card_then_builds():
+    """손님이 스타일을 안 말하면(요청 글에 금색·크롬 등 없음) 바로 안 만들고 스타일 버튼 카드를 띄운다.
+    버튼을 누르면(_picked) 그 스타일로 바로 제작. 스타일 낱말이 있으면 바로 만든다 (2026-12-09 오너 '질문카드')."""
+    db, svc, bot = await world()
+    # ① 스타일 낱말 없는 요청 → 카드만, 팩 안 만듦
+    c = ctx(svc, bot)
+    c.request_msg = SimpleNamespace(text="청담 이모지 만들어", message_id=7)
+    out = await TE.t_make_emoji(c, {"text": "청담", "style": "gold"})   # 모델이 gold 를 넣어도 요청에 낱말 없으면 물어봄
+    assert c.quiet and "버튼" in out, out
+    sends = [x for x in bot.calls if x[0] == "send_message"]
+    carded = [x for x in sends if x[3].get("reply_markup")]
+    assert carded and any("어떤 느낌" in x[2] for x in carded), "스타일 버튼 카드가 떠야"
+    assert not any("addemoji" in x[2] for x in sends), "아직 팩 안 만듦"
+
+    # ② 요청에 '금색' 있으면 바로 만듦 (카드 X)
+    db2, svc2, bot2 = await world()
+    c2 = ctx(svc2, bot2)
+    c2.request_msg = SimpleNamespace(text="청담 금색으로 이모지", message_id=8)
+    out2 = await TE.t_make_emoji(c2, {"text": "청담", "style": "gold"})
+    assert "addemoji" in out2, out2
+
+    # ③ 버튼 누른 요청(_picked)은 스타일 낱말 없어도 바로 만듦
+    db3, svc3, bot3 = await world()
+    c3 = ctx(svc3, bot3)
+    out3 = await TE.t_make_emoji(c3, {"text": "청담", "style": "fire", "_picked": True})
+    assert "addemoji" in out3, out3
+
+    # ④ 버튼 콜백 경로(_emo_rerun)가 저장된 토큰으로 ToolCtx 를 재구성해 실제로 팩을 만든다
+    db4, svc4, bot4 = await world()
+    await svc4.db.ensure_chat(ROOM, "이모지방")
+    spec = {"c": ROOM, "u": MEM.id, "n": "멤버", "un": "mem", "r": int(Role.MEMBER),
+            "t": "청담", "fr": "gold", "fo": None, "em": "⭐", "ti": None, "st": "neon"}
+    await TE._emo_rerun(svc4, bot4, spec)
+    assert any(x[0] == "send_message" and "addemoji" in x[2] for x in bot4.calls), "콜백이 팩을 만들어 링크를 보내야"
+
+
+@test
 async def stickers_are_attached_for_upload():
     """InputSticker 안의 새 WEBP 는 attach=True 로 만들어야 PTB 가 멀티파트 attach:// 로 올린다.
     누락하면 텔레그램이 'field sticker must be of type string' 로 거절 → 모든 이모지 등록이 깨졌었다 (2026-12-09)."""
