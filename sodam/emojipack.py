@@ -59,7 +59,11 @@ async def packs(db, user_id: int) -> list:
 
 
 def _stickers(webps: list[bytes], emoji: str) -> list[InputSticker]:
-    return [InputSticker(InputFile(w, filename=f"{i:02d}.webp"), [emoji or "⭐"], "static") for i, w in enumerate(webps)]
+    # ⚠️ InputFile 은 attach=True 로 만들어야 PTB 가 멀티파트 attach:// 로 올린다. 안 하면 텔레그램이
+    # 'Can't parse inputsticker: field "sticker" must be of type string' 로 거절 (2026-12-09 모든 make_emoji·
+    # make_tile_emoji 가 이 오류로 깨져 있었음). parse_file_input 은 raw bytes 만 자동 attach, 만든 InputFile 은 안 함.
+    return [InputSticker(InputFile(w, filename=f"{i:02d}.webp", attach=True), [emoji or "⭐"], "static")
+            for i, w in enumerate(webps)]
 
 
 async def add_emojis(bot, db, user_id: int, title: str, webps: list[bytes], emoji: str = "⭐") -> tuple[str, int, list[str]]:

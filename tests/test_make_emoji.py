@@ -212,6 +212,17 @@ async def tool_needs_dm_shows_open_button():
 
 
 @test
+async def stickers_are_attached_for_upload():
+    """InputSticker 안의 새 WEBP 는 attach=True 로 만들어야 PTB 가 멀티파트 attach:// 로 올린다.
+    누락하면 텔레그램이 'field sticker must be of type string' 로 거절 → 모든 이모지 등록이 깨졌었다 (2026-12-09)."""
+    from sodam import emojipack
+    sts = emojipack._stickers([b"RIFFxxxxWEBP", b"RIFFyyyyWEBP"], "⭐")
+    assert len(sts) == 2
+    for s in sts:
+        assert getattr(s.sticker, "attach_uri", None), "InputFile 이 attach:// 로 안 감 (attach=True 누락 → 등록 거절)"
+
+
+@test
 async def emoji_off_blocks_members():
     db, svc, bot = await world()
     out = await TE.t_make_emoji(ctx(svc, bot, settings={"emoji_daily": 0}), {"text": "A"})
