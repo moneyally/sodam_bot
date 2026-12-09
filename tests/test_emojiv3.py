@@ -81,5 +81,30 @@ async def catalog_lists_all_templates():
     assert "주문서" in E.HOWTO and "16자" in E.HOWTO
 
 
+@test
+async def cinematic_themes_are_safe_presets():
+    """🅱️ 시네마틱 테마: 10개, AI 배경 프롬프트는 글자 없음('no text') — 글자는 소담이 얹으니까. 안전 조회."""
+    assert len(E.CINEMATIC) == 10
+    for n, c in E.CINEMATIC.items():
+        assert c["name"] and c["motion"]
+        if c["prompt"]:                                  # 커스텀(빈 prompt) 빼고
+            assert "no text" in c["prompt"], (n, c["prompt"])   # AI 배경에 글자 넣지 말 것
+    assert E.cinematic(2)["name"] == E.CINEMATIC[2]["name"]
+    assert E.cinematic("없는번호")["name"] == E.CINEMATIC[E.DEFAULT_CINEMATIC]["name"]   # 안전 폴백
+
+
+@test
+async def design_catalog_shows_both_tracks_and_flip():
+    """선택형 카탈로그는 두 트랙(글자 타일 A·시네마틱 조각 B) + 움직임에 '순차 뒤집기' + 말 예시가 있어야."""
+    txt = E.design_catalog_text()
+    assert "글자 타일" in txt and "시네마틱 조각" in txt
+    for n in E.TEMPLATES:
+        assert f"A{n}." in txt
+    for n in E.CINEMATIC:
+        assert f"B{n}." in txt
+    assert "순차 뒤집기" in txt                           # 오너 최애 효과가 안내에 떠야 함
+    assert "이렇게 말하면" in txt and "<code>" in txt     # 선택 예시
+
+
 if __name__ == "__main__":
     run_all()
