@@ -226,7 +226,7 @@ async def text_tile_request_slices_banner_into_grid():
     try:
         c = ctx(svc, bot)
         c.request_msg = SimpleNamespace(text="박오도 전광판 조각으로 만들어", caption=None)
-        out = await TE.t_make_emoji(c, {"text": "박오도", "style": "gold"})
+        out = await TE.t_make_emoji(c, {"text": "박오도", "style": "gold", "design": 2})   # design 지정 = 카드 건너뜀
     finally:
         cssfx.have_cssfx, cssfx.render_spec = oh, orr
     assert "addemoji" in out, out
@@ -275,17 +275,17 @@ async def tool_needs_dm_shows_open_button():
 
 @test
 async def vague_request_shows_style_card_then_builds():
-    """손님이 스타일을 안 말하면(요청 글에 금색·크롬 등 없음) 바로 안 만들고 스타일 버튼 카드를 띄운다.
-    버튼을 누르면(_picked) 그 스타일로 바로 제작. 스타일 낱말이 있으면 바로 만든다 (2026-12-09 오너 '질문카드')."""
+    """손님이 재질·움직임을 안 말하면(요청 글에 금색·움직 등 없음) 바로 안 만들고 역질문 카드를 띄운다.
+    버튼을 누르면(_picked/design) 그대로 제작. 낱말이 있으면 바로 만든다 (2026-12-10 오너 '역질문 카드')."""
     db, svc, bot = await world()
-    # ① 스타일 낱말 없는 요청 → 카드만, 팩 안 만듦
+    # ① 재질·움직임 낱말 없는 요청 → 역질문 카드만, 팩 안 만듦
     c = ctx(svc, bot)
     c.request_msg = SimpleNamespace(text="청담 이모지 만들어", message_id=7)
     out = await TE.t_make_emoji(c, {"text": "청담", "style": "gold"})   # 모델이 gold 를 넣어도 요청에 낱말 없으면 물어봄
-    assert c.quiet and "버튼" in out, out
+    assert c.quiet and "카드" in out, out
     sends = [x for x in bot.calls if x[0] == "send_message"]
     carded = [x for x in sends if x[3].get("reply_markup")]
-    assert carded and any("어떤 느낌" in x[2] for x in carded), "스타일 버튼 카드가 떠야"
+    assert carded and any("어떤 이모지로" in x[2] for x in carded), "역질문 카드가 떠야"
     assert not any("addemoji" in x[2] for x in sends), "아직 팩 안 만듦"
 
     # ② 요청에 '금색' 있으면 바로 만듦 (카드 X)
