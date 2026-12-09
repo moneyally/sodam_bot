@@ -216,10 +216,58 @@ def _frames_to_webm(tiles: list[Image.Image], fps: int = _ANIM_FPS) -> bytes | N
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-async def make_anim_tiles(spec: dict, cols: int, rows: int = 1, *, mode: str = "billboard") -> list[bytes] | None:
-    """효과 배너 → 타일별 애니 WebM 목록 (이모지 칸에서 이어 치면 움직이는 전광판). 실패면 None.
-    배너 전체를 효과(shine·flow·pulse…)로 애니 렌더 → 썰기 → 효과가 타일에 걸쳐 '순차로' 지나감."""
-    frames = await render_anim(spec)
+# ── 애니 소스(GIF·영상) 프레임 뽑기 — 움직이는 걸 주면 움직이는 이모지로 ──────────
+def frames_from_bytes(data: bytes, max_frames: int = 16) -> list[Image.Image] | None:
+    """움직이는 소스면 프레임 목록(PIL), 정지 이미지면 None. GIF·APNG·애니WebP=PIL · mp4·webm 영상=ffmpeg."""
+    try:
+        im = Image.open(io.BytesIO(data))
+        n = int(getattr(im, "n_frames", 1) or 1)
+    except Exception:
+        return _ffmpeg_frames(data, max_frames)      # PIL 이 못 여는 영상(mp4 등)
+    if n <= 1:
+        return None                                  # 정지 이미지
+    take = min(max_frames, n)
+    idx = [round(i * (n - 1) / max(1, take - 1)) for i in range(take)]
+    out: list[Image.Image] = []
+    for i in idx:
+        try:
+            im.seek(i)
+            out.append(im.convert("RGBA").copy())
+        except Exception:                            # noqa: BLE001
+            break
+    return out or None
+
+
+def _ffmpeg_frames(data: bytes, n: int = 16) -> list[Image.Image] | None:
+    """영상 bytes → 고르게 뽑은 프레임(PIL). ffmpeg 없거나 1프레임 이하면 None(정지 취급)."""
+    try:
+        from .avatar import ffmpeg_path
+        ff = ffmpeg_path()
+    except Exception:                                # noqa: BLE001
+        ff = shutil.which("ffmpeg")
+    if not ff:
+        return None
+    tmp = tempfile.mkdtemp(prefix="srcfr_")
+    try:
+        inp = os.path.join(tmp, "in")
+        with open(inp, "wb") as f:
+            f.write(data)
+        import subprocess
+        subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-i", inp,
+                        "-vf", "fps=12,scale=400:-1:flags=lanczos", "-frames:v", str(n),
+                        os.path.join(tmp, "f_%03d.png")], capture_output=True, timeout=30)
+        paths = sorted(p for p in os.listdir(tmp) if p.startswith("f_") and p.endswith(".png"))
+        frames = [Image.open(os.path.join(tmp, p)).convert("RGBA").copy() for p in paths]
+        return frames if len(frames) > 1 else None   # 1프레임 = 정지
+    except Exception as e:                            # noqa: BLE001
+        log.warning("ffmpeg frames error: %r", e)
+        return None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def tiles_from_frames(frames: list[Image.Image], cols: int, rows: int = 1, *, mode: str = "billboard") -> list[bytes] | None:
+    """프레임 목록(애니 렌더결과 또는 GIF/영상 프레임) → 타일별 WebM 목록. 모든 프레임을 같은 틀로 맞춰 썰어 타일마다 영상."""
     if not frames:
         return None
     box = content_box(frames[0]) if mode == "billboard" else None
@@ -228,12 +276,18 @@ async def make_anim_tiles(spec: dict, cols: int, rows: int = 1, *, mode: str = "
     n = (fitted[0].width // TILE) * (fitted[0].height // TILE)
     out: list[bytes] = []
     for i in range(n):
-        tile_frames = [slice_grid(f)[i] for f in fitted]
-        webm = _frames_to_webm(tile_frames)
+        webm = _frames_to_webm([slice_grid(f)[i] for f in fitted])
         if webm is None:
             return None
         out.append(webm)
     return out
+
+
+async def make_anim_tiles(spec: dict, cols: int, rows: int = 1, *, mode: str = "billboard") -> list[bytes] | None:
+    """효과 배너 → 타일별 애니 WebM 목록 (이모지 칸에서 이어 치면 움직이는 전광판). 실패면 None.
+    배너 전체를 효과(shine·flow·pulse…)로 애니 렌더 → 썰기 → 효과가 타일에 걸쳐 '순차로' 지나감."""
+    frames = await render_anim(spec)
+    return tiles_from_frames(frames, cols, rows, mode=mode) if frames else None
 
 
 # ── 순차 뒤집기 (타일마다 가로 flip, 열마다 타이밍 밀어서 왼→오 순차) ──────────────

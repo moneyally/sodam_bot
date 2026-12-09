@@ -191,6 +191,26 @@ async def photo_tiles_request_slices_into_many():
     assert p2 and p2[0]["count"] == 1, ("tiles 없으면 한 장", p2)
 
 
+def gif_png(n=6):
+    import io as _io
+    frames = [Image.new("RGBA", (200, 200), ((i * 40) % 255, 30, 60, 255)) for i in range(n)]
+    b = _io.BytesIO(); frames[0].save(b, "GIF", save_all=True, append_images=frames[1:], duration=80, loop=0)
+    return b.getvalue()
+
+
+@test
+async def animated_source_makes_a_moving_emoji():
+    """🎬 움직이는 GIF 를 주면 멈춘(정지) 이모지가 아니라 '움직이는' 이모지(동영상 팩)로.
+    (2026-12-10 오너: GIF 는 움직이는데 이모지는 멈춰있음.)"""
+    db, svc, bot = await world()
+    c = ctx(svc, bot)
+    c.image = Attached(gif_png(6), "image/gif", MEM.id)      # 원본 애니 바이트
+    out = await TE.t_make_emoji(c, {"source": "photo"})
+    assert "addemoji" in out, out
+    assert len(await EP.packs(db, MEM.id, "video")) == 1, ("움직이는 소스 = 동영상 팩", out)
+    assert len(await EP.packs(db, MEM.id, "static")) == 0
+
+
 @test
 async def text_tile_request_slices_banner_into_grid():
     """글자도 '조각·전광판' → 글자당 타일이 아니라 배너를 격자로 썰어 여러 타일 (오도야 홍보 스타일, 스타일 연속).
