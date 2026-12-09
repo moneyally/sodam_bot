@@ -34,7 +34,10 @@ _STYLE_TO_TMPL = {"gold": 2, "chrome": 4, "silver": 4, "blue": 3, "purple": 9, "
 # 움직임(motion) 사람말 → cssfx 효과. sweep=빛쓸기(shine), flip=순차 뒤집기(타일별). none 이면 정지.
 _MOTION_MAP = {"sweep": "shine", "빛쓸기": "shine", "shine": "shine", "flow": "flow", "색흐름": "flow",
                "pulse": "pulse", "flicker": "flicker", "네온": "flicker", "shimmer": "shimmer", "rock": "rock",
-               "flip": "flip", "뒤집기": "flip", "뒤집": "flip"}
+               "flip": "flip", "뒤집기": "flip", "뒤집": "flip",
+               "drop": "drop", "떨어": "drop", "낙하": "drop", "뚝뚝": "drop",
+               "stream": "stream", "스트리밍": "stream", "타자": "stream", "한글자": "stream", "한 글자": "stream", "나타": "stream",
+               "wave": "wave", "물결": "wave", "출렁": "wave", "파도": "wave"}
 _ANIM_MOTIONS = set(_MOTION_MAP) | {"gif", "움직", "애니", "영상", "동영상", "animate", "animated"}
 
 
@@ -305,9 +308,9 @@ async def _make_animated(ctx: ToolCtx, a: dict, *, style: str, emoji: str, motio
     spec = emojiv3.render_spec(text, tmpl, size=200)
     spec["scale"] = 2
     try:
-        if eff == "flip":
-            webms = await cssfx.make_flip_tiles(spec, cols, 1, mode="billboard")
-        else:
+        if eff in cssfx.SEQ_MOTIONS:                 # 타일 순차 모션 (뒤집기·떨어지기·스트리밍·물결)
+            webms = await cssfx.make_motion_tiles(spec, cols, 1, mode="billboard", motion=eff)
+        else:                                        # 배너 전체 효과 (빛쓸기·색흐름·네온…)
             spec["effect"], spec["frames"] = eff, 24
             webms = await cssfx.make_anim_tiles(spec, cols, 1, mode="billboard")
     except Exception as e:                       # noqa: BLE001
@@ -500,8 +503,8 @@ EMOJI_TOOL = Tool("make_emoji", _EDESC,
                    "photo_of": {"type": "string", "description": "photo 모드: 이 방 멤버 프사로 — 이름·@아이디·ID (없으면 붙은·답장한 사진 > 요청자 프사)"},
                    "tiles": {"type": "string", "description": "🧩 사진을 조각으로 썰기 (photo 모드). 손님이 '조각·타일·여러개·전광판' 이라 하면 'auto'(비율대로 자동) 또는 'NxM'(예 '6x2' = 가로6 세로2). 안 주면 사진 한 장짜리 이모지"},
                    "style": {"type": "string", "enum": list(STYLES), "description": "글자 스타일. 손님이 느낌(금색·크롬·불·네온·유리)을 말했을 때만 넣어라 — 안 말했으면 생략하면 소담이 방에 스타일 버튼을 띄워 물어본다"},
-                   "motion": {"type": "string", "enum": ["flip", "sweep", "flow", "pulse", "flicker", "shimmer", "rock"],
-                              "description": "🎬 움직임(글자 모드만). 손님이 'GIF·움직이는·움짤' 이라 하면 넣어라 → 동영상 이모지. flip=순차 뒤집기·sweep=빛이 쓸고감·flow=색 흐름·pulse=빛남·flicker=네온 깜빡. 안 말했으면 생략(정지)"},
+                   "motion": {"type": "string", "enum": ["flip", "drop", "stream", "wave", "sweep", "flow", "pulse", "flicker", "shimmer", "rock"],
+                              "description": "🎬 움직임(글자 모드만). 손님이 'GIF·움직이는·움짤·떨어지게·한글자씩' 이라 하면 넣어라 → 동영상 이모지. flip=순차 뒤집기·drop=위에서 떨어지기·stream=한 글자씩 나타남(타자기)·wave=출렁·sweep=빛이 쓸고감·flow=색 흐름·pulse=빛남·flicker=네온. 안 말했으면 생략(정지)"},
                    "frame": {"type": "string", "enum": list(FRAMES), "description": "타일 테두리 배지 (기본 글자=gold·사진=none)"},
                    "font": {"type": "string", "description": "글꼴 (안 주면 한글=굵게·영문=스타일에 맞춰 자동)"},
                    "emoji": {"type": "string", "description": "이 이모지의 뜻(검색용 기준 이모지 1개, 기본 ⭐)"},
