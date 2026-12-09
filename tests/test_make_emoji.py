@@ -192,6 +192,29 @@ async def photo_tiles_request_slices_into_many():
 
 
 @test
+async def text_tile_request_slices_banner_into_grid():
+    """글자도 '조각·전광판' → 글자당 타일이 아니라 배너를 격자로 썰어 여러 타일 (오도야 홍보 스타일, 스타일 연속).
+    (2026-12-10 오너: 글자도 타일로 하면 그리드로 쪼개 여러개.)"""
+    db, svc, bot = await world()
+    from sodam import cssfx
+    oh, orr = cssfx.have_cssfx, cssfx.render_spec
+
+    async def fake_render(spec):
+        b = io.BytesIO(); Image.new("RGBA", (800, 200), (240, 200, 40, 255)).save(b, "PNG"); return b.getvalue()
+    cssfx.have_cssfx = lambda: True
+    cssfx.render_spec = fake_render
+    try:
+        c = ctx(svc, bot)
+        c.request_msg = SimpleNamespace(text="박오도 전광판 조각으로 만들어", caption=None)
+        out = await TE.t_make_emoji(c, {"text": "박오도", "style": "gold"})
+    finally:
+        cssfx.have_cssfx, cssfx.render_spec = oh, orr
+    assert "addemoji" in out, out
+    p = await EP.packs(db, MEM.id, "static")
+    assert p and p[0]["count"] >= 4, ("배너를 여러 조각으로 썰어야", p, out)
+
+
+@test
 async def daily_cap_blocks():
     db, svc, bot = await world()
     day = _dt.datetime.now(svc.cfg.tz).strftime("%Y-%m-%d")

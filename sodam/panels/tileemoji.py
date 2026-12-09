@@ -42,18 +42,25 @@ _ANIM_MOTIONS = set(_MOTION_MAP) | {"gif", "움직", "애니", "영상", "동영
 _TILE_WORDS = re.compile(r"조각|타일|여러\s*개|여러장|잘라|쪼개|나눠|전광판|배너")
 
 
+def _tile_requested(ctx: ToolCtx, a: dict) -> bool:
+    """손님이 조각/타일/여러개로 만들어 달라 했나 (사진·글자 공용). tiles 인자 또는 요청 글 낱말."""
+    t = str(a.get("tiles") or "").strip()
+    if re.match(r"(\d+)\s*[xX×]\s*(\d+)", t):
+        return True
+    if t and t.lower() not in ("single", "one", "1", "no", "off"):
+        return True
+    rm = getattr(ctx, "request_msg", None)
+    txt = ((getattr(rm, "text", "") or getattr(rm, "caption", "") or "")) if rm else ""
+    return bool(_TILE_WORDS.search(txt))
+
+
 def _tile_grid(ctx: ToolCtx, a: dict, img: Image.Image) -> tuple[int, int] | None:
     """조각/타일 요청이면 (cols, rows), 아니면 None. 'NxM' 지정 또는 사진 비율로 자동 (타일 대략 정사각)."""
     t = str(a.get("tiles") or "").strip()
     m = re.match(r"(\d+)\s*[xX×]\s*(\d+)", t)
     if m:
         return max(1, min(cssfx.MAX_COLS, int(m.group(1)))), max(1, min(cssfx.MAX_ROWS, int(m.group(2))))
-    want = bool(t) and t.lower() not in ("single", "one", "1", "no", "off", "")
-    if not want:
-        rm = getattr(ctx, "request_msg", None)
-        txt = ((getattr(rm, "text", "") or getattr(rm, "caption", "") or "")) if rm else ""
-        want = bool(_TILE_WORDS.search(txt))
-    if not want:
+    if not _tile_requested(ctx, a):
         return None
     ar = img.width / max(1, img.height)
     if ar >= 2.5:                               # 진짜 가로 전광판 → 한 줄
@@ -351,18 +358,35 @@ async def t_make_emoji(ctx: ToolCtx, a: dict) -> str:
             text = str(a.get("text", "")).strip()
             if not text:
                 return "만들 글자(text)나 사진(source='photo')이 필요해요. 예: text='제휴업체' / '🔥HOT' / '?'"
-            if _should_ask_style(ctx, a):   # 손님이 느낌을 안 정함 → 스타일 버튼으로 물어본 뒤 만든다
-                await _ask_style_card(ctx, text, frame, emoji, a)
-                ctx.quiet = True
-                return ("스타일을 안 정해서 방에 스타일 버튼을 띄웠어요 (손님이 누르면 그 스타일로 바로 만들어져요). 한마디만 짧게.")
-            font = a.get("font") if a.get("font") in {**layout.FONTS, **layout.DISPLAY_FONTS} else None
-            spec = build_spec(text, style, frame, font)
-            if not spec["layers"]:
-                return "만들 글자가 없어요."
-            r = await asyncio.to_thread(banner.build_tiles, spec)   # IM·PIL 렌더가 무거워 메인 루프 안 막게
-            webps = [_webp(t) for t in r["tiles"]]
-            preview, count = r["preview"], r["count"]
-            title = str(a.get("title") or text)
+            if _tile_requested(ctx, a) and cssfx.have_cssfx():
+                # 🧩 글자도 조각/전광판: 고퀄 배너를 cssfx 로 크게 그려 → 격자로 썰기 (오도야 홍보 스타일, 스타일 연속)
+                tmpl = _STYLE_TO_TMPL.get(style, emojiv3.DEFAULT_TEMPLATE)
+                bspec = emojiv3.render_spec(text, tmpl, size=200)
+                bspec["scale"] = 2
+                png = await cssfx.render_spec(bspec)
+                if not png:
+                    return "글자 배너 그리기 실패 (서버 엔진 확인). 글자당 타일로 할지 손님에게 물어봐 주세요."
+                bimg = Image.open(io.BytesIO(png)).convert("RGBA")
+                grid = _tile_grid(ctx, a, bimg) or \
+                    (min(cssfx.MAX_COLS, max(2, len([c for c in text if not c.isspace()]))), 1)
+                cols, rows = grid
+                fit = (cssfx.billboard_fit(bimg, cols, rows) if rows == 1 else cssfx.grid_fit(bimg, cols, rows))
+                webps = [cssfx.to_webp(t) for t in cssfx.slice_grid(fit)]
+                preview, count = fit, len(webps)
+                title = str(a.get("title") or text)
+            else:
+                if _should_ask_style(ctx, a):   # 손님이 느낌을 안 정함 → 스타일 버튼으로 물어본 뒤 만든다
+                    await _ask_style_card(ctx, text, frame, emoji, a)
+                    ctx.quiet = True
+                    return ("스타일을 안 정해서 방에 스타일 버튼을 띄웠어요 (손님이 누르면 그 스타일로 바로 만들어져요). 한마디만 짧게.")
+                font = a.get("font") if a.get("font") in {**layout.FONTS, **layout.DISPLAY_FONTS} else None
+                spec = build_spec(text, style, frame, font)
+                if not spec["layers"]:
+                    return "만들 글자가 없어요."
+                r = await asyncio.to_thread(banner.build_tiles, spec)   # IM·PIL 렌더가 무거워 메인 루프 안 막게
+                webps = [_webp(t) for t in r["tiles"]]
+                preview, count = r["preview"], r["count"]
+                title = str(a.get("title") or text)
     except Exception as e:                       # noqa: BLE001 — 렌더 실패는 사용자에게 한 줄로
         return f"이모지 그리기 실패: {str(e)[:120]}. 글자를 줄이거나 다른 사진으로 다시."
 
