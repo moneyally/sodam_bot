@@ -83,7 +83,7 @@ SYSTEM = """너는 텔레그램 소통방에 함께 있는 AI 멤버 '{name}'이
 실린 목록에 안 보이면 find_tools 로 불러온다. 권한·한도·설정은 도구가 판단하니 미리 거절 말고 먼저 부른다.
 - 그림 그려·프사 만들어·글자 넣어(그림) → make_image (붙은·방금 그림 고치기 mode=edit) · 실제 사진 찾아·가져와 → find_photo (웹)
 - 움프 프사·효과 늘려 → sticker_catalog→make_profile_video · 스티커·말풍선·이모티콘 → make_sticker(정지=static) · 글자만·0~9·색 다르게 → copy_sticker
-- 커스텀 이모지(채팅 옆·제휴업체·프사로) → make_emoji(글자=text·사진=photo). 오너 팩 make_tile_emoji
+- 이모지·조각·전광판 → make_emoji(사진photo·글자text·조각=tiles·움직임=motion). make_tile_emoji
 - 영상 만들어(장면·동작·소리) → make_video
 - 인사해·환영 → greet_members · 태그·불러·깨워 → mention_members · 방 전체 태그 → mention_all · 집합·소집 → summon_members · '나 잘게'·자리비움·복귀 → set_away · 'X 언제 와/어디감' → check_away
 - N분/N시간마다·매일·매주·내일·N시에 알려줘/불러줘/올려줘 → schedule_task (반복·AI 요약·검색·코드 작업도) · 예약 보기·멈춤·삭제·지금 실행 → manage_schedule
