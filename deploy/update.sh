@@ -260,6 +260,28 @@ mediatools_setup() {
     fi
 }
 
+chromium_setup() {
+    # 🎨 이모지 v3 렌더 (sodam/cssfx.py) — node + playwright + chromium. 브라우저는 공유 경로(.pw-browsers)에 설치하고
+    # sodam 이 읽게 chown. 없으면 cssfx 는 폴백(stylefx) → 품질만 저하, 본체 정상. 무거워(~400MB) 한 번만·idempotent.
+    [ -n "$RUN_AS" ] || return 0
+    PWDIR="$APP_DIR/.pw-browsers"
+    command -v node >/dev/null 2>&1 || { log "chromium: nodejs 설치"; apt-get install -y nodejs npm >/dev/null 2>&1 || log "chromium: node 설치 실패 (다음 타이머 재시도)"; }
+    if command -v node >/dev/null 2>&1 && [ ! -d "$APP_DIR/node_modules/playwright" ]; then
+        log "chromium: playwright(npm) 설치"; (cd "$APP_DIR" && npm install playwright >/dev/null 2>&1) || log "chromium: playwright npm 실패 (다음 타이머 재시도)"
+        chown -R "$RUN_AS:" "$APP_DIR/node_modules" "$APP_DIR/package.json" "$APP_DIR/package-lock.json" 2>/dev/null || true
+    fi
+    if [ -d "$APP_DIR/node_modules/playwright" ] && [ ! -d "$PWDIR" ]; then
+        log "chromium: 브라우저 내려받기 (한 번, ~400MB)"
+        (cd "$APP_DIR" && PLAYWRIGHT_BROWSERS_PATH="$PWDIR" npx --yes playwright install --with-deps chromium >/dev/null 2>&1) || log "chromium: 브라우저 설치 실패 (다음 타이머 재시도)"
+        chown -R "$RUN_AS:" "$PWDIR" 2>/dev/null || true
+    fi
+    if command -v node >/dev/null 2>&1 && [ -d "$APP_DIR/node_modules/playwright" ] && [ -d "$PWDIR" ]; then
+        report chromium_setup.status "chromium_ok"
+    else
+        report chromium_setup.status "chromium_fail node·playwright·브라우저 중 없음"
+    fi
+}
+
 redis_setup() {
     # 🔴 레디스 (교차프로세스 동기화, sodam/redis_sync.py). 기본 설정이 127.0.0.1·::1 만 바인딩 + protected-mode
     # → 외부 노출 없음(ufw 도 6379 막음). apt·enable·start 전부 idempotent. 없거나 죽어도 본체는 정상(동기화만 꺼짐).
@@ -542,6 +564,10 @@ if [ "$PREV" = "$NEW" ] && [ "$FORCE" -eq 0 ]; then
     if [ -n "$RUN_AS" ] && { ! command -v redis-server >/dev/null 2>&1 || ! redis-cli ping 2>/dev/null | grep -q PONG; }; then
         redis_setup
     fi
+    # 🎨 이모지 v3 렌더용 chromium 이 아직 안 깔렸으면 재시도 (첫 설치는 새 update.sh 가 도는 다음 타이머부터)
+    if [ -n "$RUN_AS" ] && ! grep -q ' chromium_ok' "$APP_DIR/data/chromium_setup.status" 2>/dev/null; then
+        chromium_setup
+    fi
     exit 0
 fi
 if ! g merge-base --is-ancestor "$PREV" "$NEW"; then
@@ -631,6 +657,7 @@ if restart_and_verify "$VER"; then
     netwatch_setup
     imagemagick_setup
     redis_setup
+    chromium_setup
     workshop_setup
     unit_setup
     clone_setup

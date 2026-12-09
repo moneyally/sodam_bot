@@ -30,7 +30,18 @@ _LOCK = asyncio.Lock()          # 렌더는 한 번에 하나 (메모리·CPU)
 
 _HERE = os.path.dirname(__file__)
 _NODE_SCRIPT = os.path.join(_HERE, "data_files", "cssfx", "render.js")
+_ANIM_SCRIPT = os.path.join(_HERE, "data_files", "cssfx", "anim.js")
 _FONTS_DIR = os.path.join(_HERE, "data_files", "fonts")
+_PW_BROWSERS = os.path.join(os.path.dirname(_HERE), ".pw-browsers")   # update.sh chromium_setup 가 여기 설치
+_ANIM_FPS = 16
+
+
+def _node_env() -> dict:
+    """node 서브프로세스 환경 — 공유 chromium 경로를 지정 (VPS: /opt/sodam/.pw-browsers). 이미 설정돼 있으면 그대로."""
+    env = os.environ.copy()
+    if "PLAYWRIGHT_BROWSERS_PATH" not in env and os.path.isdir(_PW_BROWSERS):
+        env["PLAYWRIGHT_BROWSERS_PATH"] = _PW_BROWSERS
+    return env
 
 
 def have_cssfx() -> bool:
@@ -38,26 +49,29 @@ def have_cssfx() -> bool:
     return bool(shutil.which("node")) and os.path.exists(_NODE_SCRIPT)
 
 
-def _autocrop(img: Image.Image, pad: int = 6) -> Image.Image:
-    """투명 여백 제거 (렌더 PNG 의 빈 패딩을 잘라 글자가 타일에 꽉 차게). 알파가 없으면 그대로."""
+def content_box(img: Image.Image, pad: int = 6) -> tuple[int, int, int, int]:
+    """내용(불투명) 바운딩 박스 + 여백. 알파 없으면 전체. (애니 프레임은 이 박스를 공유해 흔들림 방지)"""
     img = img.convert("RGBA")
     bbox = img.getchannel("A").getbbox()
     if not bbox:
-        return img
+        return (0, 0, img.width, img.height)
     l, t, r, b = bbox
-    l, t = max(0, l - pad), max(0, t - pad)
-    r, b = min(img.width, r + pad), min(img.height, b + pad)
-    return img.crop((l, t, r, b))
+    return (max(0, l - pad), max(0, t - pad), min(img.width, r + pad), min(img.height, b + pad))
+
+
+def _autocrop(img: Image.Image, box=None) -> Image.Image:
+    """투명 여백 제거 (box 주면 그걸로 — 프레임끼리 공유). 글자가 타일에 꽉 차게."""
+    return img.convert("RGBA").crop(box or content_box(img))
 
 
 # ── 맞춤 크롭 (전광판 = 가로 N타일, 폭을 100배수로) ─────────────────────────
-def billboard_fit(img: Image.Image, cols: int, rows: int = 1) -> Image.Image:
+def billboard_fit(img: Image.Image, cols: int, rows: int = 1, box=None) -> Image.Image:
     """그림을 'rows×TILE' 높이에 맞춰 축소 → 폭이 'cols×TILE' 가 되도록 가운데에서 crop (일부 잘라 맞춤).
-    폭이 모자라면 양옆에 투명 여백. 결과는 정확히 (cols×TILE, rows×TILE) RGBA."""
+    폭이 모자라면 양옆에 투명 여백. 결과는 정확히 (cols×TILE, rows×TILE) RGBA. box=공통크롭(애니)."""
     cols = max(1, min(MAX_COLS, int(cols)))
     rows = max(1, min(MAX_ROWS, int(rows)))
     tw, th = cols * TILE, rows * TILE
-    img = _autocrop(img)         # 빈 여백 제거 → 글자가 타일에 꽉 차게
+    img = _autocrop(img, box)    # 빈 여백 제거 → 글자가 타일에 꽉 차게
     # 높이를 th 에 맞춰 축소(가로비 유지)
     scale = th / img.height
     rw = max(1, round(img.width * scale))
@@ -71,12 +85,12 @@ def billboard_fit(img: Image.Image, cols: int, rows: int = 1) -> Image.Image:
     return out
 
 
-def grid_fit(img: Image.Image, cols: int, rows: int) -> Image.Image:
+def grid_fit(img: Image.Image, cols: int, rows: int, box=None) -> Image.Image:
     """그림을 정확히 (cols×TILE, rows×TILE) 로 — 가로세로비를 맞춰 cover(채우고 넘치는 건 crop). 이미지 조각(캐릭터)용."""
     cols = max(1, min(MAX_COLS, int(cols)))
     rows = max(1, min(MAX_ROWS, int(rows)))
     tw, th = cols * TILE, rows * TILE
-    img = img.convert("RGBA")
+    img = img.convert("RGBA").crop(box) if box else img.convert("RGBA")
     scale = max(tw / img.width, th / img.height)       # cover
     rw, rh = max(1, round(img.width * scale)), max(1, round(img.height * scale))
     img = img.resize((rw, rh), Image.LANCZOS)
@@ -125,7 +139,7 @@ async def render_spec(spec: dict) -> bytes | None:
                 json.dump(spec, f, ensure_ascii=False)
             proc = await asyncio.create_subprocess_exec(
                 "node", _NODE_SCRIPT, spec_path, _FONTS_DIR, out_path,
-                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE, env=_node_env())
             try:
                 _, err = await asyncio.wait_for(proc.communicate(), _RENDER_TIMEOUT)
             except asyncio.TimeoutError:
@@ -142,3 +156,80 @@ async def render_spec(spec: dict) -> bytes | None:
             return None
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ── 효과 애니메이션 (프레임 렌더 → 타일별 WebM) ───────────────────────────────
+async def render_anim(spec: dict) -> list[Image.Image] | None:
+    """spec(effect·frames) → 배너 애니 프레임 목록(PIL). node+chromium 없거나 실패면 None."""
+    if not have_cssfx() or not os.path.exists(_ANIM_SCRIPT):
+        return None
+    async with _LOCK:
+        tmp = tempfile.mkdtemp(prefix="cssfx_anim_")
+        try:
+            spec_path = os.path.join(tmp, "spec.json")
+            with open(spec_path, "w", encoding="utf-8") as f:
+                json.dump(spec, f, ensure_ascii=False)
+            proc = await asyncio.create_subprocess_exec(
+                "node", _ANIM_SCRIPT, spec_path, _FONTS_DIR, tmp,
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE, env=_node_env())
+            try:
+                _, err = await asyncio.wait_for(proc.communicate(), _RENDER_TIMEOUT * 2)
+            except asyncio.TimeoutError:
+                proc.kill()
+                return None
+            if proc.returncode != 0:
+                log.warning("cssfx anim failed: %s", (err or b"")[:200])
+                return None
+            paths = sorted(p for p in os.listdir(tmp) if p.startswith("a_") and p.endswith(".png"))
+            frames = [Image.open(os.path.join(tmp, p)).convert("RGBA").copy() for p in paths]
+            return frames or None
+        except Exception as e:                       # noqa: BLE001
+            log.warning("cssfx anim error: %r", e)
+            return None
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _frames_to_webm(tiles: list[Image.Image], fps: int = _ANIM_FPS) -> bytes | None:
+    """한 타일의 프레임 목록(100×100) → 투명 VP9 WebM bytes (커스텀 이모지용, ≤64KB·≤3s)."""
+    if not shutil.which("ffmpeg"):
+        return None
+    tmp = tempfile.mkdtemp(prefix="webm_")
+    try:
+        for i, t in enumerate(tiles):
+            (t if t.size == (TILE, TILE) else t.resize((TILE, TILE), Image.LANCZOS)) \
+                .convert("RGBA").save(os.path.join(tmp, f"f_{i:03d}.png"))
+        out = os.path.join(tmp, "o.webm")
+        import subprocess
+        r = subprocess.run(["ffmpeg", "-y", "-framerate", str(fps), "-i", os.path.join(tmp, "f_%03d.png"),
+                            "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-b:v", "0", "-crf", "34",
+                            "-an", "-t", "3", out], capture_output=True, timeout=60)
+        if r.returncode != 0 or not os.path.exists(out):
+            return None
+        with open(out, "rb") as f:
+            data = f.read()
+        return data if len(data) <= 64 * 1024 else None
+    except Exception as e:                           # noqa: BLE001
+        log.warning("webm encode error: %r", e)
+        return None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+async def make_anim_tiles(spec: dict, cols: int, rows: int = 1, *, mode: str = "billboard") -> list[bytes] | None:
+    """효과 배너 → 타일별 애니 WebM 목록 (이모지 칸에서 이어 치면 움직이는 전광판). 실패면 None."""
+    frames = await render_anim(spec)
+    if not frames:
+        return None
+    box = content_box(frames[0]) if mode == "billboard" else None
+    fit = (lambda f: billboard_fit(f, cols, rows, box=box)) if mode == "billboard" else (lambda f: grid_fit(f, cols, rows))
+    fitted = [fit(f) for f in frames]
+    n = (fitted[0].width // TILE) * (fitted[0].height // TILE)
+    out: list[bytes] = []
+    for i in range(n):
+        tile_frames = [slice_grid(f)[i] for f in fitted]
+        webm = _frames_to_webm(tile_frames)
+        if webm is None:
+            return None
+        out.append(webm)
+    return out

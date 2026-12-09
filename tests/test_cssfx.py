@@ -99,5 +99,17 @@ async def have_cssfx_is_bool():
     assert isinstance(cssfx.have_cssfx(), bool)
 
 
+@test
+async def webm_encode_produces_valid_tile():
+    """타일 프레임 → VP9 WebM (≤64KB). ffmpeg 없으면 skip (환경에 따라)."""
+    import shutil
+    if not shutil.which("ffmpeg"):
+        return
+    frames = [Image.new("RGBA", (100, 100), ((i * 28) % 255, 20, 40, 255)) for i in range(8)]
+    data = cssfx._frames_to_webm(frames, fps=8)
+    assert data is not None and len(data) <= 64 * 1024, len(data or b"")
+    assert data[:4] == b"\x1aE\xdf\xa3", "WebM(Matroska) 헤더"
+
+
 if __name__ == "__main__":
     run_all()
