@@ -265,14 +265,22 @@ chromium_setup() {
     # sodam 이 읽게 chown. 없으면 cssfx 는 폴백(stylefx) → 품질만 저하, 본체 정상. 무거워(~400MB) 한 번만·idempotent.
     [ -n "$RUN_AS" ] || return 0
     PWDIR="$APP_DIR/.pw-browsers"
-    command -v node >/dev/null 2>&1 || { log "chromium: nodejs 설치"; apt-get install -y nodejs npm >/dev/null 2>&1 || log "chromium: node 설치 실패 (다음 타이머 재시도)"; }
+    # ⚠️ Playwright 는 Node 20+ 필요 (우분투 apt 기본은 v18 → 'requires Node.js 20' 로 브라우저 다운로드 거부, 2026-12-10 실측).
+    NODE_MAJOR="$(node -v 2>/dev/null | sed 's/v\([0-9]*\).*/\1/')"
+    if [ -z "$NODE_MAJOR" ] || [ "$NODE_MAJOR" -lt 20 ]; then
+        log "chromium: Node 20 설치 (NodeSource, 현재 '${NODE_MAJOR:-없음}')"
+        curl -fsSL https://deb.nodesource.com/setup_20.x | bash - >/dev/null 2>&1 || log "chromium: nodesource 저장소 실패 (다음 타이머 재시도)"
+        apt-get install -y nodejs >/dev/null 2>&1 || log "chromium: node20 설치 실패 (다음 타이머 재시도)"
+    fi
     if command -v node >/dev/null 2>&1 && [ ! -d "$APP_DIR/node_modules/playwright" ]; then
         log "chromium: playwright(npm) 설치"; (cd "$APP_DIR" && npm install playwright >/dev/null 2>&1) || log "chromium: playwright npm 실패 (다음 타이머 재시도)"
         chown -R "$RUN_AS:" "$APP_DIR/node_modules" "$APP_DIR/package.json" "$APP_DIR/package-lock.json" 2>/dev/null || true
     fi
     if [ -d "$APP_DIR/node_modules/playwright" ] && [ ! -d "$PWDIR" ]; then
         log "chromium: 브라우저 내려받기 (한 번, ~400MB)"
-        (cd "$APP_DIR" && PLAYWRIGHT_BROWSERS_PATH="$PWDIR" npx --yes playwright install --with-deps chromium >/dev/null 2>&1) || log "chromium: 브라우저 설치 실패 (다음 타이머 재시도)"
+        # 에러를 로그 파일로 남겨 진단 가능하게 (예전엔 /dev/null 로 숨겨 'Node 20 필요' 를 못 봤음)
+        (cd "$APP_DIR" && PLAYWRIGHT_BROWSERS_PATH="$PWDIR" npx --yes playwright install --with-deps chromium) \
+            > "$APP_DIR/data/chromium_install.log" 2>&1 || log "chromium: 브라우저 설치 실패 (data/chromium_install.log 확인·다음 타이머 재시도)"
         chown -R "$RUN_AS:" "$PWDIR" 2>/dev/null || true
     fi
     if command -v node >/dev/null 2>&1 && [ -d "$APP_DIR/node_modules/playwright" ] && [ -d "$PWDIR" ]; then
