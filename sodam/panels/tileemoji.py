@@ -37,6 +37,17 @@ _MOTION_MAP = {"sweep": "shine", "빛쓸기": "shine", "shine": "shine", "flow":
                "flip": "flip", "뒤집기": "flip", "뒤집": "flip"}
 _ANIM_MOTIONS = set(_MOTION_MAP) | {"gif", "움직", "애니", "영상", "동영상", "animate", "animated"}
 
+
+def _tmpl_of(a: dict, style: str) -> int:
+    """디자인 번호(design, emojiv3 템플릿 1~10)가 있으면 그걸로, 없으면 style→템플릿 매핑."""
+    d = a.get("design")
+    if d:
+        try:
+            return int(d)
+        except (TypeError, ValueError):
+            pass
+    return _STYLE_TO_TMPL.get(style, emojiv3.DEFAULT_TEMPLATE)
+
 # ── 🧩 사진 → 조각(타일) 썰기 (cssfx, PIL·크로미움 불필요) ───────────────────────
 # 손님이 '조각·타일·여러개·잘라·전광판' 이라 하면 사진 한 장을 100×100 격자로 썰어 여러 이모지로 (이어 치면 큰 그림 복원).
 _TILE_WORDS = re.compile(r"조각|타일|여러\s*개|여러장|잘라|쪼개|나눠|전광판|배너")
@@ -70,6 +81,25 @@ def _tile_grid(ctx: ToolCtx, a: dict, img: Image.Image) -> tuple[int, int] | Non
     cols = max(2, min(cssfx.MAX_COLS, round((target * ar) ** 0.5)))
     rows = max(2, min(cssfx.MAX_ROWS, round(cols / max(ar, 0.1))))
     return cols, rows
+
+
+# ── 🧩 역질문 카드를 띄울까 (애매한 요청이면) ──────────────────────────────────────
+_MOTION_WORDS = re.compile(r"움직|gif|움짤|뒤집|빛쓸|색\s*흐름|정지|네온|반짝|애니메?이?션?", re.I)
+
+
+def _wants_wizard(ctx: ToolCtx, a: dict, source: str) -> bool:
+    """손님이 재질·움직임을 안 정한 애매한 요청이면 카드로 되물음. 카드로 고른 것(_picked)·명시 요청·내부호출은 바로 제작."""
+    if a.get("design") or a.get("motion"):
+        return False
+    rm = getattr(ctx, "request_msg", None)
+    if rm is None:
+        return False
+    txt = (getattr(rm, "text", "") or getattr(rm, "caption", "") or "")
+    if _STYLE_WORDS.search(txt) or _MOTION_WORDS.search(txt):
+        return False                                 # 느낌·움직임을 이미 말함 → 바로 제작
+    return True
+
+
 register_setting("emoji_daily", 5, "하루 커스텀 이모지 만들기(개)", range_=(0, 30))   # 0 = 끔. 글자는 비용 거의 0, 사진은 하루 한도만
 MAX_TILES = 24
 FIRST_MAX = 50                      # createNewStickerSet 한 번에 올리는 최대
@@ -268,7 +298,7 @@ async def _make_animated(ctx: ToolCtx, a: dict, *, style: str, emoji: str, motio
     if not cssfx.have_cssfx():
         return ("움직이는 이모지는 서버에 그림 엔진(크로미움)이 깔려야 돼요 — 지금 설치 중이라 곧 됩니다. "
                 "지금은 정지 이모지로 만들지 손님에게 물어봐 주세요.")
-    tmpl = _STYLE_TO_TMPL.get(style, emojiv3.DEFAULT_TEMPLATE)
+    tmpl = _tmpl_of(a, style)
     eff = _MOTION_MAP.get(motion, "shine")      # gif·움직 등 두루뭉술하면 기본 빛쓸기
     chars = [c for c in text if not c.isspace()][:emojiv3.MAX_LINE]
     cols = min(cssfx.MAX_COLS, max(1, len(chars)))
@@ -330,6 +360,15 @@ async def t_make_emoji(ctx: ToolCtx, a: dict) -> str:
     if ctx.role < Role.OWNER and await db.counter(day, 0, f"emo:{uid}") >= cap:
         return f"커스텀 이모지는 한 사람 하루 {cap}개까지예요. 내일 다시 된다고 안내."
 
+    # 🧩 애매하면(재질·움직임 안 정함) 역질문 카드 — 막 뱉지 말고 버튼으로 고르게 (오너 2026-12-10)
+    if not a.get("_picked") and _wants_wizard(ctx, a, source):
+        from .emojiwizard import start as _wiz_start
+        await _wiz_start(ctx.svc, ctx.bot, chat_id, ctx.caller, getattr(ctx, "request_msg", None),
+                         text=str(a.get("text", "")),
+                         has_photo=(source == "photo" or getattr(ctx, "image", None) is not None))
+        ctx.quiet = True
+        return "역질문 카드를 띄웠어요 (손님이 버튼으로 종류·디자인·움직임을 고르면 그대로 만들어져요). 한마디만 짧게."
+
     # 🎬 움직이는(GIF) 요청이면 cssfx 엔진으로 움짤 타일 → 동영상 팩 (손님이 'GIF·움직이는·뒤집기' 라 했을 때만)
     motion = str(a.get("motion") or "").strip().lower()
     if source == "text" and motion and motion in _ANIM_MOTIONS:
@@ -376,7 +415,7 @@ async def t_make_emoji(ctx: ToolCtx, a: dict) -> str:
                 return "만들 글자(text)나 사진(source='photo')이 필요해요. 예: text='제휴업체' / '🔥HOT' / '?'"
             if _tile_requested(ctx, a) and cssfx.have_cssfx():
                 # 🧩 글자도 조각/전광판: 고퀄 배너를 cssfx 로 크게 그려 → 격자로 썰기 (오도야 홍보 스타일, 스타일 연속)
-                tmpl = _STYLE_TO_TMPL.get(style, emojiv3.DEFAULT_TEMPLATE)
+                tmpl = _tmpl_of(a, style)
                 bspec = emojiv3.render_spec(text, tmpl, size=200)
                 bspec["scale"] = 2
                 png = await cssfx.render_spec(bspec)
