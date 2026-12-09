@@ -111,6 +111,30 @@ async def webm_encode_produces_valid_tile():
     assert data[:4] == b"\x1aE\xdf\xa3", "WebM(Matroska) 헤더"
 
 
+def _gif_bytes(n=6):
+    frames = [Image.new("RGBA", (200, 200), ((i * 40) % 255, 30, 60, 255)) for i in range(n)]
+    b = io.BytesIO(); frames[0].save(b, "GIF", save_all=True, append_images=frames[1:], duration=80, loop=0)
+    return b.getvalue()
+
+
+@test
+async def animated_source_extracts_frames_static_does_not():
+    """움직이는 GIF → 프레임 목록, 정지 PNG → None (움직이는 걸 줘야 움직이는 이모지). 크로미움 없이."""
+    fr = cssfx.frames_from_bytes(_gif_bytes(6))
+    assert fr is not None and len(fr) >= 2, "GIF 는 프레임 여러 개"
+    b = io.BytesIO(); Image.new("RGBA", (100, 100), (0, 0, 0, 255)).save(b, "PNG")
+    assert cssfx.frames_from_bytes(b.getvalue()) is None, "정지 이미지는 None (움짤 아님)"
+
+
+@test
+async def tiles_from_frames_makes_video_tiles():
+    """프레임 목록 → 타일별 WebM (움직이는 소스를 썰어 움직이는 타일). 각 타일 valid WebM."""
+    fr = cssfx.frames_from_bytes(_gif_bytes(6))
+    webms = cssfx.tiles_from_frames(fr, 2, 2, mode="grid")
+    assert webms and len(webms) == 4, webms
+    assert all(w[:4] == b"\x1aE\xdf\xa3" and len(w) <= 64 * 1024 for w in webms)
+
+
 @test
 async def flip_frames_are_100x100_and_sequenced():
     """순차 뒤집기: 한 타일의 flip 프레임은 전부 100×100, 열(col)마다 시작이 밀려야(순차). (크로미움 없이 PIL만)"""

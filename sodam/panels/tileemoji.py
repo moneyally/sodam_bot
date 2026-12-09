@@ -335,25 +335,41 @@ async def t_make_emoji(ctx: ToolCtx, a: dict) -> str:
     if source == "text" and motion and motion in _ANIM_MOTIONS:
         return await _make_animated(ctx, a, style=style, emoji=emoji, motion=motion, day=day)
 
-    # 렌더: 사진 모드 = 배경 빼고 100×100 한 장 · 글자 모드 = 글자당 타일
+    # 렌더: 사진 모드 = 배경 빼고 100×100 한 장 · 글자 모드 = 글자당 타일. fmt=static(기본)/video(움직이는 소스)
+    fmt = "static"
     try:
         if source == "photo":
             from .avatar import source_photo
-            src, err = await source_photo(ctx, a)
-            if not src:
-                return err or "원본 사진이 없어요."
-            big = Image.open(io.BytesIO(src)).convert("RGBA")
-            grid = _tile_grid(ctx, a, big)
-            if grid:                                     # 🧩 조각: 사진을 격자로 썰어 여러 타일 (이어 치면 큰 그림)
-                cols, rows = grid
-                fit = (cssfx.billboard_fit(big, cols, rows) if rows == 1 else cssfx.grid_fit(big, cols, rows))
-                webps = [cssfx.to_webp(t) for t in cssfx.slice_grid(fit)]
-                preview, count = fit, len(webps)
-                title = str(a.get("title") or "소담 조각")
-            else:                                        # 단일: 배경 빼고 100×100 한 장 (프사 이모지)
-                img = await asyncio.to_thread(emojifx.image_to_emoji, src)
-                webps, preview, count = [emojifx.to_webp(img)], img, 1
-                title = str(a.get("title") or "소담 이모지")
+            # 🎬 움직이는 소스는 원본 바이트(ctx.image.data)로 — source_photo 는 애니를 한 프레임만 줄 수 있음
+            raw = getattr(getattr(ctx, "image", None), "data", None)
+            aframes = await asyncio.to_thread(cssfx.frames_from_bytes, raw) if raw else None
+            if aframes:                                  # 🎬 움직이는 GIF·영상 → 움직이는 이모지 (애니 유지)
+                base = aframes[0]
+                grid = _tile_grid(ctx, a, base)
+                cols, rows = grid or (1, 1)
+                md = "grid" if (rows > 1 or not grid) else "billboard"
+                webps = await asyncio.to_thread(cssfx.tiles_from_frames, aframes, cols, rows, mode=md)
+                if not webps:
+                    return "움직이는 이모지를 못 만들었어요 (프레임 처리 실패). 정지로 할지 손님에게 물어봐 주세요."
+                fit = cssfx.billboard_fit(base, cols, rows) if md == "billboard" else cssfx.grid_fit(base, cols, rows)
+                preview, count, fmt = fit, len(webps), "video"
+                title = str(a.get("title") or "소담 움짤")
+            else:
+                src, err = await source_photo(ctx, a)
+                if not src:
+                    return err or "원본 사진이 없어요."
+                base = Image.open(io.BytesIO(src)).convert("RGBA")
+                grid = _tile_grid(ctx, a, base)
+                if grid:                                 # 🧩 정지 조각: 사진을 격자로 썰어 여러 타일 (이어 치면 큰 그림)
+                    cols, rows = grid
+                    fit = (cssfx.billboard_fit(base, cols, rows) if rows == 1 else cssfx.grid_fit(base, cols, rows))
+                    webps = [cssfx.to_webp(t) for t in cssfx.slice_grid(fit)]
+                    preview, count = fit, len(webps)
+                    title = str(a.get("title") or "소담 조각")
+                else:                                    # 단일: 배경 빼고 100×100 한 장 (프사 이모지)
+                    img = await asyncio.to_thread(emojifx.image_to_emoji, src)
+                    webps, preview, count = [emojifx.to_webp(img)], img, 1
+                    title = str(a.get("title") or "소담 이모지")
         else:
             text = str(a.get("text", "")).strip()
             if not text:
@@ -396,13 +412,14 @@ async def t_make_emoji(ctx: ToolCtx, a: dict) -> str:
         if max(pv.size) < 160:
             pv = pv.resize((pv.width * 3, pv.height * 3))
         await ctx.bot.send_photo(chat_id, photo=_png(pv),
-                                 caption=f"🧩 커스텀 이모지 {count}개 만드는 중… ({'사진' if source == 'photo' else style})")
+                                 caption=f"🧩 {'움직이는 ' if fmt == 'video' else ''}커스텀 이모지 {count}개 만드는 중… "
+                                         f"({'움짤' if fmt == 'video' else ('사진' if source == 'photo' else style)})")
     except TelegramError:
         pass
 
-    # 커스텀 이모지 팩에 올리기
+    # 커스텀 이모지 팩에 올리기 (움직이는 소스면 video 팩)
     try:
-        name, total, ids = await emojipack.add_emojis(ctx.bot, db, uid, title, webps, emoji)
+        name, total, ids = await emojipack.add_emojis(ctx.bot, db, uid, title, webps, emoji, fmt=fmt)
     except emojipack.NeedsDM:
         kb = InlineKeyboardMarkup([[InlineKeyboardButton("▶️ 1:1 열고 다시 만들기", url=f"https://t.me/{ctx.bot.username}")]])
         try:
