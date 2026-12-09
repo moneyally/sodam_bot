@@ -260,6 +260,18 @@ async def stickers_are_attached_for_upload():
 
 
 @test
+async def video_emojis_go_to_a_separate_pack():
+    """동영상(WebM) 이모지는 static 과 포맷 혼합 불가라 별도 팩(이름·fmt 분리). vol 오프셋으로 PK 안 겹침 (v3)."""
+    db, svc, bot = await world()
+    ns, _, _ = await EP.add_emojis(bot, db, MEM.id, "t", [b"webpA"], "⭐", fmt="static")
+    nv, _, _ = await EP.add_emojis(bot, db, MEM.id, "t", [b"webmA"], "⭐", fmt="video")
+    assert ns != nv, (ns, nv)
+    assert "sodamemojiv" in nv, nv
+    assert len(await EP.packs(db, MEM.id, "static")) == 1
+    assert len(await EP.packs(db, MEM.id, "video")) == 1
+
+
+@test
 async def emoji_off_blocks_members():
     db, svc, bot = await world()
     out = await TE.t_make_emoji(ctx(svc, bot, settings={"emoji_daily": 0}), {"text": "A"})

@@ -1,0 +1,115 @@
+"""🎨 이모지 v3 썰기 엔진: python tests/run_all.py cssfx
+
+Chromium 없이 되는 슬라이싱(billboard_fit·grid_fit·slice_grid·slice_image)만 테스트.
+핵심: 타일을 다시 붙이면 원본과 같아야(이음새 0) · 전광판은 폭을 100배수로 맞춤 · 각 타일 정확히 100×100.
+뮤테이션:
+ 1) billboard_fit 가 th 아닌 다른 높이로 축소 → reassembled_billboard_matches FAIL
+ 2) slice_grid 가 왼→오·위→아래 순서 아님 → tiles_reassemble_seamless FAIL
+ 3) to_webp 가 100×100 로 안 맞춤 → tile_is_exactly_100 FAIL
+"""
+import io
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from fakes import runner  # noqa: E402
+from PIL import Image  # noqa: E402
+
+from sodam import cssfx  # noqa: E402
+
+test, run_all = runner()
+
+
+def _grad_img(w, h):
+    """가로 그라데이션 이미지 (타일 재조립 검증용 — 각 x 가 고유색)."""
+    im = Image.new("RGBA", (w, h))
+    px = im.load()
+    for x in range(w):
+        for y in range(h):
+            px[x, y] = (x % 256, (x // 256) % 256, y % 256, 255)
+    return im
+
+
+@test
+async def tile_is_exactly_100():
+    im = Image.new("RGBA", (37, 211), (10, 20, 30, 255))
+    b = cssfx.to_webp(im)
+    out = Image.open(io.BytesIO(b))
+    assert out.size == (100, 100), out.size
+    assert out.format == "WEBP"
+
+
+@test
+async def billboard_fit_makes_exact_grid():
+    # 넓은 배너(가로 긺) → 가로 5타일 1줄
+    im = Image.new("RGBA", (1800, 300), (200, 30, 30, 255))
+    fit = cssfx.billboard_fit(im, cols=5, rows=1)
+    assert fit.size == (500, 100), fit.size
+    # 두 줄도
+    fit2 = cssfx.billboard_fit(im, cols=6, rows=2)
+    assert fit2.size == (600, 200), fit2.size
+
+
+@test
+async def narrow_banner_gets_transparent_sides():
+    # 좁은 그림 → 폭 모자라면 양옆 투명
+    im = Image.new("RGBA", (120, 300), (0, 100, 200, 255))
+    fit = cssfx.billboard_fit(im, cols=6, rows=1)      # 목표 600폭, 그림은 ~40폭
+    assert fit.size == (600, 100)
+    assert fit.getpixel((2, 50))[3] == 0, "왼쪽 끝은 투명 여백이어야"
+    assert fit.getpixel((300, 50))[3] == 255, "가운데는 그림"
+
+
+@test
+async def tiles_reassemble_seamless():
+    # 통째로 맞춘 그림을 썰었다 다시 붙이면 원본과 완전히 같아야 (이음새 0)
+    fit = cssfx.grid_fit(_grad_img(640, 220), cols=3, rows=2)   # 300×200
+    assert fit.size == (300, 200)
+    tiles = cssfx.slice_grid(fit)
+    assert len(tiles) == 6, len(tiles)
+    assert all(t.size == (100, 100) for t in tiles)
+    canvas = Image.new("RGBA", (300, 200))
+    for i, t in enumerate(tiles):
+        r, c = divmod(i, 3)
+        canvas.paste(t, (c * 100, r * 100))
+    assert list(canvas.getdata()) == list(fit.getdata()), "재조립 = 원본 (이음새 0)"
+
+
+@test
+async def slice_image_counts_and_sizes():
+    tiles = cssfx.slice_image(_grad_img(2000, 250), cols=8, rows=1, mode="billboard")
+    assert len(tiles) == 8
+    for b in tiles:
+        im = Image.open(io.BytesIO(b))
+        assert im.size == (100, 100) and im.format == "WEBP"
+    # grid 모드 (이미지 조각 — cover)
+    g = cssfx.slice_image(_grad_img(500, 900), cols=3, rows=4, mode="grid")
+    assert len(g) == 12
+
+
+@test
+async def cols_rows_clamped():
+    fit = cssfx.billboard_fit(Image.new("RGBA", (999, 999)), cols=99, rows=99)
+    assert fit.size == (cssfx.MAX_COLS * 100, cssfx.MAX_ROWS * 100), fit.size
+
+
+@test
+async def have_cssfx_is_bool():
+    assert isinstance(cssfx.have_cssfx(), bool)
+
+
+@test
+async def webm_encode_produces_valid_tile():
+    """타일 프레임 → VP9 WebM (≤64KB). ffmpeg 없으면 skip (환경에 따라)."""
+    import shutil
+    if not shutil.which("ffmpeg"):
+        return
+    frames = [Image.new("RGBA", (100, 100), ((i * 28) % 255, 20, 40, 255)) for i in range(8)]
+    data = cssfx._frames_to_webm(frames, fps=8)
+    assert data is not None and len(data) <= 64 * 1024, len(data or b"")
+    assert data[:4] == b"\x1aE\xdf\xa3", "WebM(Matroska) 헤더"
+
+
+if __name__ == "__main__":
+    run_all()
