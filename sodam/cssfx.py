@@ -309,9 +309,57 @@ def _flip_frames(tile: Image.Image, col: int, *, n: int = 18, flip_len: int = 7,
     return frames
 
 
-async def make_flip_tiles(spec: dict, cols: int, rows: int = 1, *, mode: str = "billboard",
-                          n: int = 18, flip_len: int = 7, col_step: int = 2) -> list[bytes] | None:
-    """정적 배너를 렌더 → 썰기 → 타일마다 '순차 뒤집기' WebM (오너 요청 효과). Chromium 정지 렌더 1번뿐이라 가볍다."""
+def _ease_out(t: float) -> float:
+    return 1 - (1 - t) ** 2
+
+
+# 타일 단위 순차 등장 모션 (타일마다 타이밍을 밀어 왼→오 순서대로). 전부 PIL — Chromium 정지 렌더 1번뿐.
+SEQ_MOTIONS = ("flip", "drop", "stream", "rise", "wave")
+
+
+def _seq_frames(tile: Image.Image, idx: int, motion: str, *, n: int, col_step: int, dur: int) -> list[Image.Image]:
+    """한 타일의 순차 모션 프레임. idx(순서)만큼 시작을 밀어 배너 전체가 순서대로 움직이게. 루프."""
+    import math
+    start = idx * col_step
+    frames: list[Image.Image] = []
+    for f in range(n):
+        cell = Image.new("RGBA", (TILE, TILE), (0, 0, 0, 0))
+        if motion == "wave":                         # 연속 출렁 (위아래), 타일마다 위상차
+            y = int(math.sin(2 * math.pi * f / n + idx * 0.6) * 8)
+            cell.alpha_composite(tile, (0, y))
+        elif motion == "flip":                       # 가로 뒤집기 (루프마다 한 번)
+            d = (f - start) % n
+            if d < dur:
+                s = abs(math.cos((d / dur) * math.pi))
+                w = max(1, int(TILE * s))
+                cell.alpha_composite(tile.resize((w, TILE), Image.LANCZOS), ((TILE - w) // 2, 0))
+            else:
+                cell = tile
+        else:                                        # drop·rise·stream = 순서대로 '등장' (한 번 모이고 루프에서 다시)
+            d = f - start
+            if d < 0:
+                pass                                 # 아직 안 나옴 (빈 칸)
+            elif d < dur:
+                p = _ease_out(d / dur)
+                if motion == "drop":
+                    cell.alpha_composite(tile, (0, int(-TILE * (1 - p))))
+                elif motion == "rise":
+                    cell.alpha_composite(tile, (0, int(TILE * (1 - p))))
+                else:                                # stream: 작게→크게 + 서서히 진하게 (타자기식 등장)
+                    sc = 0.4 + 0.6 * p
+                    w = h = max(1, int(TILE * sc))
+                    t2 = tile.resize((w, h), Image.LANCZOS)
+                    t2.putalpha(t2.getchannel("A").point(lambda x: int(x * p)))
+                    cell.alpha_composite(t2, ((TILE - w) // 2, (TILE - h) // 2))
+            else:
+                cell = tile                          # 다 나온 뒤 유지
+        frames.append(cell)
+    return frames
+
+
+async def make_motion_tiles(spec: dict, cols: int, rows: int = 1, *, mode: str = "billboard",
+                            motion: str = "flip", col_step: int = 2, dur: int = 7) -> list[bytes] | None:
+    """정적 배너 렌더 → 썰기 → 타일마다 순차 모션 WebM (뒤집기·떨어지기·스트리밍·물결). Chromium 정지 렌더 1번뿐이라 가볍다."""
     png = await render_spec({**spec, "effect": "none"})
     if not png:
         return None
@@ -319,10 +367,19 @@ async def make_flip_tiles(spec: dict, cols: int, rows: int = 1, *, mode: str = "
     fit = billboard_fit(img, cols, rows) if mode == "billboard" else grid_fit(img, cols, rows)
     cols_n = fit.width // TILE
     tiles = slice_grid(fit)
+    # '등장' 모션은 다 나올 때까지 길이 필요 (마지막 타일 시작 + dur + 잠깐 유지). 뒤집기·물결은 고정 길이.
+    seq = motion in ("drop", "rise", "stream")
+    n = min(48, (len(tiles) - 1) * col_step + dur + 6) if seq else 18
     out: list[bytes] = []
     for i, t in enumerate(tiles):
-        webm = _frames_to_webm(_flip_frames(t, i % cols_n, n=n, flip_len=flip_len, col_step=col_step))
+        idx = i if seq else (i % cols_n)
+        webm = _frames_to_webm(_seq_frames(t, idx, motion, n=n, col_step=col_step, dur=dur))
         if webm is None:
             return None
         out.append(webm)
     return out
+
+
+async def make_flip_tiles(spec: dict, cols: int, rows: int = 1, *, mode: str = "billboard") -> list[bytes] | None:
+    """뒤집기 (make_motion_tiles 호환 래퍼)."""
+    return await make_motion_tiles(spec, cols, rows, mode=mode, motion="flip")

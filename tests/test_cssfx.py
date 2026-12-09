@@ -136,6 +136,17 @@ async def tiles_from_frames_makes_video_tiles():
 
 
 @test
+async def seq_motions_assemble_in_order():
+    """🌧 떨어지기·⌨️ 스트리밍: 뒤 타일은 처음엔 비어있고(아직 안 나옴), 끝엔 꽉 참(다 등장). 앞 타일이 먼저. (크로미움 없이)"""
+    tile = Image.new("RGBA", (100, 100), (240, 200, 40, 255))
+    for motion in ("drop", "stream"):
+        f0 = cssfx._seq_frames(tile, 0, motion, n=24, col_step=2, dur=7)   # 첫 타일(바로 등장 시작)
+        f3 = cssfx._seq_frames(tile, 3, motion, n=24, col_step=2, dur=7)   # 뒤 타일(늦게)
+        assert f3[0].getchannel("A").getbbox() is None, (motion, "뒤 타일 처음엔 비어있어야")
+        assert f0[-1].getchannel("A").getbbox() == (0, 0, 100, 100), (motion, "다 등장하면 꽉 참")
+
+
+@test
 async def flip_frames_are_100x100_and_sequenced():
     """순차 뒤집기: 한 타일의 flip 프레임은 전부 100×100, 열(col)마다 시작이 밀려야(순차). (크로미움 없이 PIL만)"""
     tile = Image.new("RGBA", (100, 100), (240, 200, 40, 255))

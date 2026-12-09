@@ -22,8 +22,8 @@ log = logging.getLogger(__name__)
 
 # ── 부품 목록 (값만 늘리면 카드 자동 반영) ──────────────────────────────────────
 TYPES = [("text", "✍️ 글자"), ("photo", "🖼 사진"), ("billboard", "📢 전광판(배경+글자)")]
-MOTIONS = [("none", "⏹ 정지"), ("flip", "🔄 뒤집기"), ("sweep", "✨ 빛쓸기"),
-           ("flow", "🌈 색흐름"), ("pulse", "💫 빛남"), ("flicker", "⚡ 네온")]
+MOTIONS = [("none", "⏹ 정지"), ("flip", "🔄 뒤집기"), ("drop", "🌧 떨어지기"), ("stream", "⌨️ 스트리밍"),
+           ("wave", "〰 물결"), ("sweep", "✨ 빛쓸기"), ("flow", "🌈 색흐름"), ("pulse", "💫 빛남"), ("flicker", "⚡ 네온")]
 DESIGNS = [(n, t["name"]) for n, t in sorted(emojiv3.TEMPLATES.items())]   # 1~10 재질+색
 PER_PAGE = 6
 TTL = 1800
