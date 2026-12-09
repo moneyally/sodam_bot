@@ -12,10 +12,11 @@ import logging
 import re
 from datetime import datetime
 
+from PIL import Image
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters, User
 from telegram.error import TelegramError
 
-from .. import emojipack, menu
+from .. import cssfx, emojipack, emojiv3, menu
 from ..menu import PanelCtx, Screen
 from ..permissions import Role
 from ..settings import register_setting
@@ -25,6 +26,43 @@ from ..tools import Tool, ToolCtx, register_tool
 log = logging.getLogger(__name__)
 
 STYLES = ("gold", "chrome", "fire", "neon", "glass")
+
+# ── 🎬 움직이는(GIF) 이모지 (cssfx 엔진, 서버 크로미움 필요) ──────────────────────
+# 옛 style(gold·chrome·fire·neon·glass) → emojiv3 재질 템플릿 번호. 손님이 재질을 말하면 그대로, 아니면 기본 골드.
+_STYLE_TO_TMPL = {"gold": 2, "chrome": 4, "silver": 4, "blue": 3, "purple": 9, "fire": 1, "red": 1,
+                  "neon": 8, "holo": 8, "glass": 5, "mint": 7, "pink": 6}
+# 움직임(motion) 사람말 → cssfx 효과. sweep=빛쓸기(shine), flip=순차 뒤집기(타일별). none 이면 정지.
+_MOTION_MAP = {"sweep": "shine", "빛쓸기": "shine", "shine": "shine", "flow": "flow", "색흐름": "flow",
+               "pulse": "pulse", "flicker": "flicker", "네온": "flicker", "shimmer": "shimmer", "rock": "rock",
+               "flip": "flip", "뒤집기": "flip", "뒤집": "flip"}
+_ANIM_MOTIONS = set(_MOTION_MAP) | {"gif", "움직", "애니", "영상", "동영상", "animate", "animated"}
+
+# ── 🧩 사진 → 조각(타일) 썰기 (cssfx, PIL·크로미움 불필요) ───────────────────────
+# 손님이 '조각·타일·여러개·잘라·전광판' 이라 하면 사진 한 장을 100×100 격자로 썰어 여러 이모지로 (이어 치면 큰 그림 복원).
+_TILE_WORDS = re.compile(r"조각|타일|여러\s*개|여러장|잘라|쪼개|나눠|전광판|배너")
+
+
+def _tile_grid(ctx: ToolCtx, a: dict, img: Image.Image) -> tuple[int, int] | None:
+    """조각/타일 요청이면 (cols, rows), 아니면 None. 'NxM' 지정 또는 사진 비율로 자동 (타일 대략 정사각)."""
+    t = str(a.get("tiles") or "").strip()
+    m = re.match(r"(\d+)\s*[xX×]\s*(\d+)", t)
+    if m:
+        return max(1, min(cssfx.MAX_COLS, int(m.group(1)))), max(1, min(cssfx.MAX_ROWS, int(m.group(2))))
+    want = bool(t) and t.lower() not in ("single", "one", "1", "no", "off", "")
+    if not want:
+        rm = getattr(ctx, "request_msg", None)
+        txt = ((getattr(rm, "text", "") or getattr(rm, "caption", "") or "")) if rm else ""
+        want = bool(_TILE_WORDS.search(txt))
+    if not want:
+        return None
+    ar = img.width / max(1, img.height)
+    if ar >= 2.5:                               # 진짜 가로 전광판 → 한 줄
+        return min(cssfx.MAX_COLS, max(3, round(ar * 2))), 1
+    # 나머지(정사각·세로·보통): 타일 대략 정사각 + 디테일 살게 ~16~20조각 (레퍼런스 수준)
+    target = 18
+    cols = max(2, min(cssfx.MAX_COLS, round((target * ar) ** 0.5)))
+    rows = max(2, min(cssfx.MAX_ROWS, round(cols / max(ar, 0.1))))
+    return cols, rows
 register_setting("emoji_daily", 5, "하루 커스텀 이모지 만들기(개)", range_=(0, 30))   # 0 = 끔. 글자는 비용 거의 0, 사진은 하루 한도만
 MAX_TILES = 24
 FIRST_MAX = 50                      # createNewStickerSet 한 번에 올리는 최대
@@ -214,6 +252,62 @@ async def _demo_inline(bot, chat_id: int, ids: list) -> bool:
         return False                            # 봇 주인이 프리미엄 아님 → 링크만
 
 
+async def _make_animated(ctx: ToolCtx, a: dict, *, style: str, emoji: str, motion: str, day: str) -> str:
+    """🎬 움직이는 커스텀 이모지 (cssfx: 글자 배너 애니 렌더 → 타일별 WebM → 동영상 팩). 서버 크로미움 필요."""
+    uid, db, chat_id = ctx.caller.id, ctx.svc.db, ctx.chat_id
+    text = str(a.get("text", "")).strip()
+    if not text:
+        return "움직이는 이모지도 글자(text)가 필요해요. 예: text='일루왕', motion='flip'"
+    if not cssfx.have_cssfx():
+        return ("움직이는 이모지는 서버에 그림 엔진(크로미움)이 깔려야 돼요 — 지금 설치 중이라 곧 됩니다. "
+                "지금은 정지 이모지로 만들지 손님에게 물어봐 주세요.")
+    tmpl = _STYLE_TO_TMPL.get(style, emojiv3.DEFAULT_TEMPLATE)
+    eff = _MOTION_MAP.get(motion, "shine")      # gif·움직 등 두루뭉술하면 기본 빛쓸기
+    chars = [c for c in text if not c.isspace()][:emojiv3.MAX_LINE]
+    cols = min(cssfx.MAX_COLS, max(1, len(chars)))
+    spec = emojiv3.render_spec(text, tmpl, size=200)
+    spec["scale"] = 2
+    try:
+        if eff == "flip":
+            webms = await cssfx.make_flip_tiles(spec, cols, 1, mode="billboard")
+        else:
+            spec["effect"], spec["frames"] = eff, 24
+            webms = await cssfx.make_anim_tiles(spec, cols, 1, mode="billboard")
+    except Exception as e:                       # noqa: BLE001
+        return f"움직이는 이모지 렌더 실패: {str(e)[:120]}. 글자를 줄이거나 정지로 다시."
+    if not webms:
+        return "움직이는 이모지 렌더가 안 됐어요 (서버 엔진 확인 필요). 정지로 할지 손님에게 물어봐 주세요."
+    try:
+        await ctx.bot.send_message(chat_id, f"🎬 움직이는 이모지 {len(webms)}개 만드는 중… ({style} · {motion})")
+    except TelegramError:
+        pass
+    title = str(a.get("title") or text)
+    try:
+        name, total, ids = await emojipack.add_emojis(ctx.bot, db, uid, title, webms, emoji, fmt="video")
+    except emojipack.NeedsDM:
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton("▶️ 1:1 열고 다시 만들기", url=f"https://t.me/{ctx.bot.username}")]])
+        try:
+            await ctx.bot.send_message(chat_id, "먼저 소담 1:1 을 한 번 열어야 이모지 팩을 만들 수 있어요 (텔레그램 규칙). "
+                                                "아래 버튼으로 열고 다시 만들어 주세요.", reply_markup=kb)
+        except TelegramError:
+            pass
+        ctx.quiet = True
+        return "이 사람이 소담 1:1 을 안 열어 팩을 못 만들었어요 (1:1 열기 버튼을 방에 보냈음). 짧게 안내만."
+    except Exception as e:                       # noqa: BLE001
+        return f"움직이는 이모지 팩에 못 올렸어요: {str(e)[:140]}. 정지로 다시 할지 물어봐 주세요."
+    await db.bump(day, 0, f"emo:{uid}")
+    link = emojipack.add_url(name)
+    try:
+        await ctx.bot.send_message(chat_id, f"✅ 움직이는 커스텀 이모지 {len(webms)}개 준비됐어요 (내 팩 {total}개)\n{link}\n"
+                                   "추가하면 채팅 글자 옆에 붙여 쓸 수 있어요 (쓰는 사람은 텔레그램 프리미엄 필요).")
+    except TelegramError:
+        pass
+    await _demo_inline(ctx.bot, chat_id, ids)
+    ctx.quiet = True
+    return (f"움직이는 커스텀 이모지 {len(webms)}개를 만들어 팩 링크를 방에 보냈어요: {link}. "
+            "글자당 한 칸씩이라 이모지 칸에서 순서대로 이어 치면 움직이는 한 줄이 돼요. 한마디만 짧게.")
+
+
 async def t_make_emoji(ctx: ToolCtx, a: dict) -> str:
     uid, db, chat_id = ctx.caller.id, ctx.svc.db, ctx.chat_id
     source = str(a.get("source") or ("photo" if a.get("photo_of") else "text")).strip().lower()
@@ -229,6 +323,11 @@ async def t_make_emoji(ctx: ToolCtx, a: dict) -> str:
     if ctx.role < Role.OWNER and await db.counter(day, 0, f"emo:{uid}") >= cap:
         return f"커스텀 이모지는 한 사람 하루 {cap}개까지예요. 내일 다시 된다고 안내."
 
+    # 🎬 움직이는(GIF) 요청이면 cssfx 엔진으로 움짤 타일 → 동영상 팩 (손님이 'GIF·움직이는·뒤집기' 라 했을 때만)
+    motion = str(a.get("motion") or "").strip().lower()
+    if source == "text" and motion and motion in _ANIM_MOTIONS:
+        return await _make_animated(ctx, a, style=style, emoji=emoji, motion=motion, day=day)
+
     # 렌더: 사진 모드 = 배경 빼고 100×100 한 장 · 글자 모드 = 글자당 타일
     try:
         if source == "photo":
@@ -236,9 +335,18 @@ async def t_make_emoji(ctx: ToolCtx, a: dict) -> str:
             src, err = await source_photo(ctx, a)
             if not src:
                 return err or "원본 사진이 없어요."
-            img = await asyncio.to_thread(emojifx.image_to_emoji, src)
-            webps, preview, count = [emojifx.to_webp(img)], img, 1
-            title = str(a.get("title") or "소담 이모지")
+            big = Image.open(io.BytesIO(src)).convert("RGBA")
+            grid = _tile_grid(ctx, a, big)
+            if grid:                                     # 🧩 조각: 사진을 격자로 썰어 여러 타일 (이어 치면 큰 그림)
+                cols, rows = grid
+                fit = (cssfx.billboard_fit(big, cols, rows) if rows == 1 else cssfx.grid_fit(big, cols, rows))
+                webps = [cssfx.to_webp(t) for t in cssfx.slice_grid(fit)]
+                preview, count = fit, len(webps)
+                title = str(a.get("title") or "소담 조각")
+            else:                                        # 단일: 배경 빼고 100×100 한 장 (프사 이모지)
+                img = await asyncio.to_thread(emojifx.image_to_emoji, src)
+                webps, preview, count = [emojifx.to_webp(img)], img, 1
+                title = str(a.get("title") or "소담 이모지")
         else:
             text = str(a.get("text", "")).strip()
             if not text:
@@ -298,15 +406,22 @@ async def t_make_emoji(ctx: ToolCtx, a: dict) -> str:
 
 
 _EDESC = ("커스텀 이모지(채팅 글자 옆에 붙여 쓰는 100×100 프리미엄 이모지)를 만들어 팩 링크를 방에 보낸다 — "
-          "'제휴업체 이모지 만들어'·'🔥HOT 금색 이모지'·'내 프사로 이모지'. source='text'(기본)면 text 를 한 글자씩 타일로 "
+          "'제휴업체 이모지 만들어'·'🔥HOT 금색 이모지'·'일루왕 움직이는 이모지'·'내 프사로 이모지'. source='text'(기본)면 text 를 한 글자씩 타일로 "
           "style(gold 금속·chrome·fire·neon·glass)·frame(gold 금테·silver·neon·none)로 꾸밈. source='photo'면 "
-          "photo_of(이 방 누구 프사)·붙은·답장한 사진의 배경을 빼서 한 장. 누구나 쓸 수 있고 하루 한도가 있다(emoji_daily). "
-          "쓰는 사람은 텔레그램 프리미엄 필요. 여러 글자는 이모지 칸에서 이어 치면 한 줄 배너가 됨. 스티커(512)와 다름(이모지는 글 속에 붙음).")
+          "photo_of(이 방 누구 프사)·붙은·답장한 사진의 배경을 빼서 한 장. "
+          "🧩 손님이 사진을 '조각·타일·여러개로 잘라·전광판' 으로 만들라고 하면 tiles 를 넣어라 → 사진을 100×100 격자로 썰어 "
+          "여러 이모지로 (이어 치면 큰 그림 복원). 안 넣으면 사진은 한 장짜리 이모지. "
+          "🎬 손님이 'GIF·움직이는·움짤·뒤집기·빛나게' 라고 하면 motion 을 넣어라 → 움직이는(동영상) 이모지가 됨. "
+          "누구나 쓸 수 있고 하루 한도가 있다(emoji_daily). 쓰는 사람은 텔레그램 프리미엄 필요. "
+          "여러 글자는 이모지 칸에서 이어 치면 한 줄 배너가 됨. 스티커(512)와 다름(이모지는 글 속에 붙음).")
 EMOJI_TOOL = Tool("make_emoji", _EDESC,
                   {"text": {"type": "string", "description": "글자 모드: 타일로 만들 글자/단어 (한 글자당 한 타일, 최대 24자). 기호·?·!·HOT 도 됨"},
                    "source": {"type": "string", "enum": ["text", "photo"], "description": "text(기본, 글자 꾸미기) 또는 photo(사진 배경 빼서 이모지)"},
                    "photo_of": {"type": "string", "description": "photo 모드: 이 방 멤버 프사로 — 이름·@아이디·ID (없으면 붙은·답장한 사진 > 요청자 프사)"},
+                   "tiles": {"type": "string", "description": "🧩 사진을 조각으로 썰기 (photo 모드). 손님이 '조각·타일·여러개·전광판' 이라 하면 'auto'(비율대로 자동) 또는 'NxM'(예 '6x2' = 가로6 세로2). 안 주면 사진 한 장짜리 이모지"},
                    "style": {"type": "string", "enum": list(STYLES), "description": "글자 스타일. 손님이 느낌(금색·크롬·불·네온·유리)을 말했을 때만 넣어라 — 안 말했으면 생략하면 소담이 방에 스타일 버튼을 띄워 물어본다"},
+                   "motion": {"type": "string", "enum": ["flip", "sweep", "flow", "pulse", "flicker", "shimmer", "rock"],
+                              "description": "🎬 움직임(글자 모드만). 손님이 'GIF·움직이는·움짤' 이라 하면 넣어라 → 동영상 이모지. flip=순차 뒤집기·sweep=빛이 쓸고감·flow=색 흐름·pulse=빛남·flicker=네온 깜빡. 안 말했으면 생략(정지)"},
                    "frame": {"type": "string", "enum": list(FRAMES), "description": "타일 테두리 배지 (기본 글자=gold·사진=none)"},
                    "font": {"type": "string", "description": "글꼴 (안 주면 한글=굵게·영문=스타일에 맞춰 자동)"},
                    "emoji": {"type": "string", "description": "이 이모지의 뜻(검색용 기준 이모지 1개, 기본 ⭐)"},

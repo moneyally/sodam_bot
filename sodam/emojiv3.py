@@ -53,10 +53,11 @@ DEFAULT_TEMPLATE = 2
 
 # 재질 설명 (주문 메뉴용)
 STYLE_LABEL = {"chrome": "금속", "glass": "유리", "holo": "무지개"}
-# 효과 사람말 이름 (주문 메뉴·안내)
+# 효과 사람말 이름 (주문 메뉴·안내). flip·sweep 은 타일 단위 순차 효과(anim.js EFFECTS 아님 — make_flip_tiles/빛쓸기).
 EFFECT_LABEL = {
-    "shine": "빛 흐름", "shimmer": "광택", "pulse": "숨쉬는 글로우", "blur": "흐림↔선명",
-    "flicker": "네온 깜빡", "flow": "색 흐름", "rock": "3D 흔들", "none": "정지",
+    "flip": "순차 뒤집기", "sweep": "빛쓸기", "shine": "빛 흐름", "shimmer": "광택",
+    "pulse": "숨쉬는 글로우", "blur": "흐림↔선명", "flicker": "네온 깜빡", "flow": "색 흐름",
+    "rock": "3D 흔들", "none": "정지",
 }
 EFFECTS = ("shine", "shimmer", "pulse", "blur", "flicker", "flow", "rock", "none")
 _RENDER_SKIP = {"name", "accent"}   # title_spec 이 템플릿에서 안 넘기는 키
@@ -160,6 +161,59 @@ def catalog_text() -> str:
     """번호 카탈로그 (템플릿 목록)."""
     rows = "\n".join(f"{n}. {t['name']}" for n, t in sorted(TEMPLATES.items()))
     return "✨ <b>전광판 디자인</b> (번호 고르기)\n" + rows + "\n\n" + HOWTO
+
+
+# ── 🅱️ 시네마틱 조각 테마 (AI 배경 + 글자 → 타일, 트랙 B) — 주문서 프리셋 ───────────
+# 하드코딩 아님: 손님 말 → 이 중 하나 골라 AI(grok 영상/gpt-image)로 배경 생성 → 글자 얹고 → 타일.
+# prompt = AI 배경 프롬프트(영어·글자 없음 — 글자는 소담이 깔끔히 얹음). motion = 기본 움직임.
+CINEMATIC: dict[int, dict] = {
+    1: {"name": "☁️ 황금 구름·빛", "emoji": "☁️", "motion": "flip",
+        "prompt": "cinematic luminous golden clouds with god rays, floating gold dust particles, dark luxury background, highly detailed, no text"},
+    2: {"name": "🗿 황금 신상", "emoji": "🗿", "motion": "flip",
+        "prompt": "majestic golden greek god statue, glowing divine clouds, dramatic god rays, cinematic, ornate, no text"},
+    3: {"name": "🐉 금룡·동양 운무", "emoji": "🐉", "motion": "sweep",
+        "prompt": "golden oriental dragon coiling through misty clouds, east asian fantasy, gold particles, dramatic, no text"},
+    4: {"name": "🌃 네온 사이버 도시", "emoji": "🌃", "motion": "flicker",
+        "prompt": "futuristic neon cyberpunk city skyline at night, glowing blue and magenta lights, rain reflections, cinematic, no text"},
+    5: {"name": "🌌 우주·성운", "emoji": "🌌", "motion": "flow",
+        "prompt": "deep space nebula, swirling purple and blue galaxy, stars and cosmic dust, cinematic, no text"},
+    6: {"name": "🔥 화염·에너지", "emoji": "🔥", "motion": "flicker",
+        "prompt": "explosive golden fire energy aura, flying embers and sparks, dark dramatic background, powerful, cinematic, no text"},
+    7: {"name": "💎 보석 궁전", "emoji": "💎", "motion": "shimmer",
+        "prompt": "luxurious diamond and gold palace hall, glittering jewels, crystal chandeliers, opulent, cinematic, no text"},
+    8: {"name": "🌊 물·파도 청량", "emoji": "🌊", "motion": "flow",
+        "prompt": "clean turquoise ocean waves with light caustics, water splash, fresh bright cinematic, no text"},
+    9: {"name": "🛡️ 왕관·엠블럼", "emoji": "🛡️", "motion": "sweep",
+        "prompt": "golden royal crown and heraldic emblem, luxury gold crest, dark velvet background, cinematic, no text"},
+    10: {"name": "🎨 커스텀(원하는 대로)", "emoji": "✨", "motion": "flip", "prompt": ""},   # 손님 말을 그대로 AI 배경 프롬프트로
+}
+DEFAULT_CINEMATIC = 1
+
+
+def cinematic(n) -> dict:
+    """번호 → 시네마틱 테마 (없으면 기본). 숫자 아니어도 안전."""
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        n = DEFAULT_CINEMATIC
+    return CINEMATIC.get(n, CINEMATIC[DEFAULT_CINEMATIC])
+
+
+def design_catalog_text() -> str:
+    """🎨 두 트랙 전체 — 번호로 고르는 선택형 카탈로그 + '이렇게 말하면 됨' 예시 (버튼 메뉴·AI·도움말 공용)."""
+    a = "\n".join(f"A{n}. {t['name']}" for n, t in sorted(TEMPLATES.items()))
+    b = "\n".join(f"B{n}. {c['name']}" for n, c in sorted(CINEMATIC.items()))
+    motions = " · ".join(EFFECT_LABEL[e] for e in ("flip", "sweep", "flow", "flicker", "shimmer") if e in EFFECT_LABEL)
+    return (
+        "🎨 <b>소담 이모지 디자인</b> — 번호로 골라요\n\n"
+        "🅰️ <b>글자 타일</b> (상호·문구, 바로 됨·무료)\n" + a + "\n\n"
+        "🅱️ <b>시네마틱 조각</b> (AI 배경 + 글자, 고퀄·움직임)\n" + b + "\n\n"
+        f"🎬 <b>움직임</b>: {motions}\n\n"
+        "💬 <b>이렇게 말하면 돼요</b>\n"
+        "· <code>일루왕 골드로 움직이는 이모지</code> (A2 + 뒤집기)\n"
+        "· <code>청담 홀로그램 이모지</code> (A8)\n"
+        "· <code>대문팀 황금신상 전광판 만들어</code> (B2)\n"
+        "· <code>OTC방 금룡 느낌 움직이는 전광판</code> (B3 + 빛쓸기)")
 
 
 # ── 주문서 → 제목 렌더 spec (cssfx) ──────────────────────────────────────────

@@ -111,5 +111,18 @@ async def webm_encode_produces_valid_tile():
     assert data[:4] == b"\x1aE\xdf\xa3", "WebM(Matroska) 헤더"
 
 
+@test
+async def flip_frames_are_100x100_and_sequenced():
+    """순차 뒤집기: 한 타일의 flip 프레임은 전부 100×100, 열(col)마다 시작이 밀려야(순차). (크로미움 없이 PIL만)"""
+    tile = Image.new("RGBA", (100, 100), (240, 200, 40, 255))
+    f0 = cssfx._flip_frames(tile, 0, n=18, flip_len=7, col_step=2)
+    f3 = cssfx._flip_frames(tile, 3, n=18, flip_len=7, col_step=2)
+    assert len(f0) == 18 and all(fr.size == (100, 100) for fr in f0)
+    # 0열은 프레임3에서 뒤집힘 한가운데(가로가 확 줄어듦), 3열은 같은 프레임에서 아직 안 뒤집힘(꽉 참) → 순차
+    bb = f0[3].getchannel("A").getbbox()
+    assert bb is not None and (bb[2] - bb[0]) < 100, ("0열 프레임3은 뒤집힘 중(가로 축소)", bb)
+    assert f3[3].getchannel("A").getbbox() == (0, 0, 100, 100), "3열 프레임3은 아직 안 뒤집힘(꽉 참)"
+
+
 if __name__ == "__main__":
     run_all()
