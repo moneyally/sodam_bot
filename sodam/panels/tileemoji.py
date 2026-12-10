@@ -34,6 +34,7 @@ _STYLE_TO_TMPL = {"gold": 2, "chrome": 4, "silver": 4, "blue": 3, "purple": 9, "
 # 움직임(motion) 사람말 → cssfx 효과. sweep=빛쓸기(shine), flip=순차 뒤집기(타일별). none 이면 정지.
 _MOTION_MAP = {"sweep": "shine", "빛쓸기": "shine", "shine": "shine", "flow": "flow", "색흐름": "flow",
                "pulse": "pulse", "flicker": "flicker", "네온": "flicker", "shimmer": "shimmer", "rock": "rock",
+               "blur": "blur", "흐림": "blur", "블러": "blur",
                "flip": "flip", "뒤집기": "flip", "뒤집": "flip",
                "drop": "drop", "떨어": "drop", "낙하": "drop", "뚝뚝": "drop",
                "stream": "stream", "스트리밍": "stream", "타자": "stream", "한글자": "stream", "한 글자": "stream", "나타": "stream",
@@ -74,6 +75,9 @@ def _tile_grid(ctx: ToolCtx, a: dict, img: Image.Image) -> tuple[int, int] | Non
     m = re.match(r"(\d+)\s*[xX×]\s*(\d+)", t)
     if m:
         return max(1, min(cssfx.MAX_COLS, int(m.group(1)))), max(1, min(cssfx.MAX_ROWS, int(m.group(2))))
+    if t.lower() in ("row", "가로", "1줄", "billboard", "전광판"):   # 가로 1줄 전광판 (오너 2026-12-10)
+        ar = img.width / max(1, img.height)
+        return max(2, min(cssfx.MAX_COLS, round(ar) or 2)), 1
     if not _tile_requested(ctx, a):
         return None
     ar = img.width / max(1, img.height)
@@ -416,8 +420,9 @@ async def t_make_emoji(ctx: ToolCtx, a: dict) -> str:
             text = str(a.get("text", "")).strip()
             if not text:
                 return "만들 글자(text)나 사진(source='photo')이 필요해요. 예: text='제휴업체' / '🔥HOT' / '?'"
-            if _tile_requested(ctx, a) and cssfx.have_cssfx():
+            if (_tile_requested(ctx, a) or a.get("design")) and cssfx.have_cssfx():
                 # 🧩 글자도 조각/전광판: 고퀄 배너를 cssfx 로 크게 그려 → 격자로 썰기 (오도야 홍보 스타일, 스타일 연속)
+                # design(색상 템플릿)이 있으면 짧은 글자도 이 경로로 — build_spec 은 style(골드)만 봐서 색을 무시하기 때문 (오너 2026-12-10 '노란색 하드코딩')
                 tmpl = _tmpl_of(a, style)
                 bspec = emojiv3.render_spec(text, tmpl, size=200)
                 bspec["scale"] = 2
@@ -501,7 +506,7 @@ EMOJI_TOOL = Tool("make_emoji", _EDESC,
                   {"text": {"type": "string", "description": "글자 모드: 타일로 만들 글자/단어 (한 글자당 한 타일, 최대 24자). 기호·?·!·HOT 도 됨"},
                    "source": {"type": "string", "enum": ["text", "photo"], "description": "text(기본, 글자 꾸미기) 또는 photo(사진 배경 빼서 이모지)"},
                    "photo_of": {"type": "string", "description": "photo 모드: 이 방 멤버 프사로 — 이름·@아이디·ID (없으면 붙은·답장한 사진 > 요청자 프사)"},
-                   "tiles": {"type": "string", "description": "🧩 사진을 조각으로 썰기 (photo 모드). 손님이 '조각·타일·여러개·전광판' 이라 하면 'auto'(비율대로 자동) 또는 'NxM'(예 '6x2' = 가로6 세로2). 안 주면 사진 한 장짜리 이모지"},
+                   "tiles": {"type": "string", "description": "🧩 조각으로 썰기 (사진·글자 공용). 손님이 '조각·타일·여러개·전광판' 이라 하면 'row'(↔️ 가로 1줄 전광판)·'auto'(비율대로 자동)·'NxM'(예 '6x2' = 가로6 세로2). 안 주면 사진=한 장·글자=글자당 1칸"},
                    "style": {"type": "string", "enum": list(STYLES), "description": "글자 스타일. 손님이 느낌(금색·크롬·불·네온·유리)을 말했을 때만 넣어라 — 안 말했으면 생략하면 소담이 방에 스타일 버튼을 띄워 물어본다"},
                    "motion": {"type": "string", "enum": ["flip", "drop", "stream", "wave", "sweep", "flow", "pulse", "flicker", "shimmer", "rock"],
                               "description": "🎬 움직임(글자 모드만). 손님이 'GIF·움직이는·움짤·떨어지게·한글자씩' 이라 하면 넣어라 → 동영상 이모지. flip=순차 뒤집기·drop=위에서 떨어지기·stream=한 글자씩 나타남(타자기)·wave=출렁·sweep=빛이 쓸고감·flow=색 흐름·pulse=빛남·flicker=네온. 안 말했으면 생략(정지)"},

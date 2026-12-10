@@ -380,5 +380,26 @@ async def animated_request_makes_a_video_pack():
     assert len(await EP.packs(db, MEM.id, "static")) == 0
 
 
+@test
+async def row_tiles_force_single_row():
+    """오너 '가로 1줄 조각타일': tiles='row' 면 세로비율 상관없이 한 줄 (cols,1)."""
+    ctx = SimpleNamespace(request_msg=None)
+    wide = Image.new("RGBA", (600, 100))
+    g = TE._tile_grid(ctx, {"tiles": "row"}, wide)
+    assert g and g[1] == 1 and g[0] >= 2, g
+    tall = Image.new("RGBA", (200, 200))       # 정사각이어도 row 면 한 줄
+    g2 = TE._tile_grid(ctx, {"tiles": "row"}, tall)
+    assert g2 and g2[1] == 1, g2
+    # '가로' 한글도 됨
+    assert TE._tile_grid(ctx, {"tiles": "가로"}, wide)[1] == 1
+
+
+@test
+async def blur_is_an_animated_effect():
+    """오너 '효과·블러도': blur 가 움직임 효과로 매핑되고 애니 대상이어야."""
+    assert TE._MOTION_MAP.get("blur") == "blur" and TE._MOTION_MAP.get("흐림") == "blur"
+    assert "blur" in TE._ANIM_MOTIONS, "blur 가 애니 모션 집합에 있어야 _make_animated 로 감"
+
+
 if __name__ == "__main__":
     run_all()

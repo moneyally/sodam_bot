@@ -1,10 +1,11 @@
-"""🧩 이모지 역질문 카드 (프레임워크) — 소담이 막 뱉지 말고 버튼으로 되물어 고르게 (2026-12-10 오너).
+"""🧩 이모지 역질문 카드 (프레임워크) — 소담이 막 뱉지 말고 버튼으로 하나씩 되물어 고르게 (2026-12-10 오너).
 
-손님이 뭉뚱그려 "이모지 만들어" 하면 → 종류 → 디자인(페이지 넘김) → 움직임 버튼 카드로 되물음 → 고른 대로 제작.
+손님이 뭉뚱그려 "이모지 만들어" 하면 → 종류 → 재질 → 색상 → 움직임·효과 → 타일배치 를
+**한 축씩 개별 카드**로 되물음 → 고른 대로 제작 (오너 '디자인 개별로 · 색상/효과/블러/타일 따로').
 - 상태는 토큰 arg(JSON)에 통째로 담아 다님 → 봇 재시작(배포)에도 카드가 삶 (lasting_token = DB).
-- ⬅ 이전 / ➡ 다음 로 디자인 페이지 넘김 · [⬅ 뒤로] 로 단계 되돌림.
-- 카드에 '다르게 원하면 이 카드에 답장해서 말해줘 (사진도 됨)' → 자유 요청·레퍼런스 사진 (group hook).
-전부 값(하드코딩 흐름 아님): 종류·디자인·움직임 목록만 늘리면 카드가 자동으로 바뀜.
+- [⬅ 뒤로] 로 단계 되돌림 · 색상은 재질에 있는 색만 (없는 조합은 안 보임).
+- 카드에 '다르게 원하면 이 카드에 답장' → 자유 요청·레퍼런스 사진 (카드가 소담 글이라 답장=호출).
+전부 값(하드코딩 흐름 아님): 아래 목록만 늘리면 카드가 자동으로 바뀜.
 """
 from __future__ import annotations
 
@@ -21,11 +22,27 @@ from ..tools import ToolCtx
 log = logging.getLogger(__name__)
 
 # ── 부품 목록 (값만 늘리면 카드 자동 반영) ──────────────────────────────────────
-TYPES = [("text", "✍️ 글자"), ("photo", "🖼 사진"), ("billboard", "📢 전광판(배경+글자)")]
+TYPES = [("text", "✍️ 글자"), ("photo", "🖼 사진"), ("billboard", "📢 전광판(가로 1줄)")]
+MATERIALS = [("chrome", "🔩 금속"), ("glass", "💎 유리"), ("holo", "🌈 무지개")]
+# 재질별 색상 → emojiv3 템플릿 번호 (TEMPLATES 와 짝). 없는 조합은 아예 안 보임.
+COLORS = {
+    "chrome": [("🔴 빨강", 1), ("🟡 금색", 2), ("🔵 파랑", 3), ("⚪ 실버", 4), ("🟣 보라", 9), ("💚 민트", 10)],
+    "glass": [("🔵 파랑", 5), ("🩷 핑크", 6), ("💚 민트", 7)],
+    "holo": [("🌈 무지개", 8)],
+}
+# 움직임·효과 한 카드에 (오너 '효과·블러도'). none=정지. 앞 4개=타일 순차(cssfx SEQ), 뒤=배너 전체 효과(anim.js).
 MOTIONS = [("none", "⏹ 정지"), ("flip", "🔄 뒤집기"), ("drop", "🌧 떨어지기"), ("stream", "⌨️ 스트리밍"),
-           ("wave", "〰 물결"), ("sweep", "✨ 빛쓸기"), ("flow", "🌈 색흐름"), ("pulse", "💫 빛남"), ("flicker", "⚡ 네온")]
-DESIGNS = [(n, t["name"]) for n, t in sorted(emojiv3.TEMPLATES.items())]   # 1~10 재질+색
-PER_PAGE = 6
+           ("wave", "〰 물결"), ("sweep", "✨ 빛쓸기"), ("flow", "🌈 색흐름"), ("pulse", "💫 빛남"),
+           ("blur", "🌫 흐림(블러)"), ("flicker", "⚡ 네온")]
+# 타일 배치 (오너 '가로 1줄 조각타일 이모지는?'). row=가로 한 줄 전광판 · auto=비율대로 격자.
+TILES_TEXT = [("row", "↔️ 가로 1줄 (전광판)"), ("auto", "▦ 자동 격자")]
+TILES_PHOTO = [("row", "↔️ 가로 1줄"), ("auto", "▦ 자동 격자")]
+
+_MAT_LABEL = dict(MATERIALS)
+_MOT_LABEL = dict(MOTIONS)
+_TILE_LABEL = {"row": "가로 1줄", "auto": "자동 격자"}
+_COLOR_LABEL = {n: lab for cs in COLORS.values() for lab, n in cs}   # 템플릿번호 → 색 라벨
+
 TTL = 1800
 _TASKS: set = set()
 FOOTER = "\n\n💬 다르게 원하면 <b>이 카드에 답장</b>해서 말해줘 (사진 첨부하면 그걸로 만들어요)"
@@ -40,13 +57,41 @@ async def _tok(svc, uid: int, cid: int, draft: dict) -> str:
 
 
 def _step_of(d: dict) -> str:
-    if not d.get("type"):
+    """다음에 물을 축 하나. 사진은 재질·색상 건너뜀(사진 자체가 디자인)."""
+    t = d.get("type")
+    if not t:
         return "type"
-    if d["type"] != "photo" and not d.get("design"):   # 사진은 재질 디자인이 없음(사진 자체가 디자인)
-        return "design"
+    if t == "photo":
+        if "motion" not in d:
+            return "motion"
+        if "tiles" not in d:
+            return "tiles"
+        return "confirm"
+    # text / billboard (글자 기반)
+    if not d.get("material"):
+        return "material"
+    if not d.get("design"):            # 색 아직 (무지개는 재질 고를 때 design 자동 설정 → 이 단계 건너뜀)
+        return "color"
     if "motion" not in d:
         return "motion"
+    if t == "text" and "tiles" not in d:   # 전광판은 타일=가로1줄 고정이라 안 물음
+        return "tiles"
     return "confirm"
+
+
+def _grid(d: dict, uid: int, cid: int, items: list, key: str, per_row: int, maker):
+    """공통: 항목들을 per_row 개씩 버튼 줄로 (maker(item) → (라벨, 다음draft))."""
+    rows: list = []
+    pair: list = []
+    for it in items:
+        lab, nxt = maker(it)
+        pair.append((lab, nxt))
+        if len(pair) == per_row:
+            rows.append(pair)
+            pair = []
+    if pair:
+        rows.append(pair)
+    return rows
 
 
 async def _render(svc, cid: int, d: dict) -> tuple[str, InlineKeyboardMarkup]:
@@ -54,53 +99,65 @@ async def _render(svc, cid: int, d: dict) -> tuple[str, InlineKeyboardMarkup]:
     uid = d["u"]
     step = _step_of(d)
     rows: list[list[InlineKeyboardButton]] = []
+
+    async def pack(items, per_row, maker):
+        out: list = []
+        pair: list = []
+        for it in items:
+            lab, nxt = maker(it)
+            pair.append(_b(lab, await _tok(svc, uid, cid, nxt)))
+            if len(pair) == per_row:
+                out.append(pair)
+                pair = []
+        if pair:
+            out.append(pair)
+        return out
+
+    async def back(drop_keys: set):
+        return [_b("⬅ 뒤로", await _tok(svc, uid, cid, {k: v for k, v in d.items() if k not in drop_keys}))]
+
     if step == "type":
         head = "🧩 <b>어떤 이모지로 만들까?</b>"
-        pair: list = []
-        for key, lab in TYPES:
-            pair.append(_b(lab, await _tok(svc, uid, cid, {**d, "type": key})))
-        rows.append(pair)
-    elif step == "design":
-        head = f"🎨 <b>디자인 골라</b>  ({'사진' if d['type'] == 'photo' else '글자'})"
-        page = int(d.get("pg", 0))
-        start = page * PER_PAGE
-        chunk = DESIGNS[start:start + PER_PAGE]
-        pair = []
-        for n, name in chunk:
-            pair.append(_b(name, await _tok(svc, uid, cid, {**d, "design": n})))
-            if len(pair) == 2:
-                rows.append(pair)
-                pair = []
-        if pair:
-            rows.append(pair)
-        nav: list = []
-        if page > 0:
-            nav.append(_b("⬅ 이전", await _tok(svc, uid, cid, {**d, "pg": page - 1})))
-        if start + PER_PAGE < len(DESIGNS):
-            nav.append(_b("다음 ➡", await _tok(svc, uid, cid, {**d, "pg": page + 1})))
-        if nav:
-            rows.append(nav)
-        rows.append([_b("⬅ 뒤로", await _tok(svc, uid, cid, {k: v for k, v in d.items() if k != "type"}))])
+        rows += await pack(TYPES, 3, lambda kv: (kv[1], {**d, "type": kv[0]}))
+    elif step == "material":
+        head = "🔩 <b>재질 골라</b>"
+
+        def mat_next(kv):
+            key = kv[0]
+            nxt = {**d, "material": key}
+            if key == "holo":                       # 무지개는 색 하나뿐 → design 바로
+                nxt["design"] = COLORS["holo"][0][1]
+            return kv[1], nxt
+        rows += await pack(MATERIALS, 3, mat_next)
+        rows.append(await back({"type"}))
+    elif step == "color":
+        mat = d.get("material", "chrome")
+        head = f"🎨 <b>색 골라</b>  ({_MAT_LABEL.get(mat, mat)})"
+        rows += await pack(COLORS.get(mat, COLORS["chrome"]), 3,
+                           lambda c: (c[0], {**d, "design": c[1]}))
+        rows.append(await back({"material", "design"}))
     elif step == "motion":
-        head = "🎬 <b>움직임?</b>"
-        pair = []
-        for key, lab in MOTIONS:
-            pair.append(_b(lab, await _tok(svc, uid, cid, {**d, "motion": key})))
-            if len(pair) == 3:
-                rows.append(pair)
-                pair = []
-        if pair:
-            rows.append(pair)
-        back_key = "type" if d["type"] == "photo" else "design"   # 사진은 디자인 단계가 없어 종류로
-        rows.append([_b("⬅ 뒤로", await _tok(svc, uid, cid, {k: v for k, v in d.items() if k != back_key}))])
+        head = "🎬 <b>움직임·효과?</b>  (정지면 안 움직여)"
+        rows += await pack(MOTIONS, 3, lambda kv: (kv[1], {**d, "motion": kv[0]}))
+        drop = {"type"} if d["type"] == "photo" else {"design"}   # 사진은 앞이 종류, 글자는 색
+        rows.append(await back(drop))
+    elif step == "tiles":
+        items = TILES_PHOTO if d["type"] == "photo" else TILES_TEXT
+        head = "🧩 <b>타일 배치?</b>  (가로 1줄 = 이어 붙이는 전광판)"
+        rows += await pack(items, 2, lambda kv: (kv[1], {**d, "tiles": kv[0]}))
+        rows.append(await back({"motion"}))
     else:   # confirm
-        tname = dict(TYPES).get(d["type"], d["type"])
-        dname = dict(DESIGNS).get(d.get("design"), "")
-        mname = dict(MOTIONS).get(d.get("motion", "none"), "정지")
-        head = ("🧩 <b>이대로 만들까?</b>\n· 종류: " + tname
-                + (f"\n· 디자인: {dname}" if dname else "") + f"\n· 움직임: {mname}")
+        parts = ["· 종류: " + dict(TYPES).get(d["type"], d["type"])]
+        if d.get("design"):
+            parts.append("· 색/재질: " + _COLOR_LABEL.get(d["design"], "") + " " + _MAT_LABEL.get(d.get("material"), ""))
+        parts.append("· 움직임: " + _MOT_LABEL.get(d.get("motion", "none"), "정지"))
+        til = d.get("tiles") or ("row" if d["type"] == "billboard" else "")
+        if til:
+            parts.append("· 타일: " + _TILE_LABEL.get(til, til))
+        head = "🧩 <b>이대로 만들까?</b>\n" + "\n".join(parts)
         rows.append([_b("✅ 만들기", await _tok(svc, uid, cid, {**d, "go": 1}))])
-        rows.append([_b("⬅ 뒤로", await _tok(svc, uid, cid, {k: v for k, v in d.items() if k != "motion"}))])
+        drop = "tiles" if (d["type"] == "text") else "motion"
+        rows.append([_b("⬅ 뒤로", await _tok(svc, uid, cid, {k: v for k, v in d.items() if k != drop}))])
     return head + FOOTER, InlineKeyboardMarkup(rows)
 
 
@@ -143,14 +200,21 @@ async def _build(svc, bot, cid: int, d: dict) -> None:
     s = await svc.db.get_settings(cid)
     caller = User(uid, d.get("n") or "님", False, username=d.get("un"))
     ctx = ToolCtx(svc, bot, cid, caller, Role.MEMBER, s)
-    a: dict = {"_picked": True, "design": d.get("design"), "text": d.get("tx", "")}
     typ = d.get("type", "text")
+    a: dict = {"_picked": True, "text": d.get("tx", "")}
     a["source"] = "photo" if typ == "photo" else "text"
-    if typ in ("photo", "billboard"):
-        a["tiles"] = "auto"
+    if typ != "photo" and d.get("design"):
+        a["design"] = d["design"]
     mo = d.get("motion", "none")
     if mo and mo != "none":
         a["motion"] = mo
+    # 타일 배치: 전광판=가로1줄 고정 · 사진=고른 값(기본 격자) · 글자=고른 값(있으면)
+    if typ == "billboard":
+        a["tiles"] = "row"
+    elif typ == "photo":
+        a["tiles"] = d.get("tiles", "auto")
+    elif d.get("tiles"):
+        a["tiles"] = d["tiles"]
     try:
         await t_make_emoji(ctx, a)
     except Exception:
