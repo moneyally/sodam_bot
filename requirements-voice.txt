@@ -2,5 +2,9 @@
 # deploy/update.sh 가 서버에서 자동 설치. ntgcalls 는 linux x86_64/arm64 휠이 있음.
 py-tgcalls==3.0.0
 websockets>=13,<16      # openai realtime (client.realtime.connect)
-yt-dlp[default]>=2026.8.19   # 🎵 뮤직봇 유튜브 찾기·받기 (sodam/voice/music.py) — default = yt-dlp-ejs(JS 풀이)
+yt-dlp[default]>=2026.12.6   # 🎵 뮤직봇 유튜브 찾기·받기 (sodam/voice/music.py) — default = yt-dlp-ejs(JS 풀이)
 deno>=2.5                    # yt-dlp 의 유튜브 JS 풀이 실행기 (2025-11 부터 필요, pip 로 실행 파일까지)
+# ⚠️ yt-dlp 와 deno 는 짝을 맞춰야 함: deno 가 >= 로 자동으로 최신(2.9.x)까지 오르는데
+#    yt-dlp 가 옛버전이면 yt-dlp-ejs 해독 스크립트가 deno 새 버전에서 터져(addOnDisposeCallback) 받기 전멸.
+#    2026-12-10 실측: yt-dlp 2026.10.26 + deno 2.9.7 → 'challenge solving failed' → 오디오 포맷 0개.
+#    yt-dlp 2026.12.6 로 올리니 해독 정상·받기 11MiB/s. deno 가 또 오르면 yt-dlp 바닥도 같이 올릴 것.
