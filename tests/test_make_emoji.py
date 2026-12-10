@@ -365,16 +365,16 @@ async def animated_request_makes_a_video_pack():
     """🎬 motion 이 있으면 cssfx 움짤 타일 → 동영상(video) 팩으로 (정지 WEBP 아님). 라우팅만 검증 (렌더는 가짜)."""
     db, svc, bot = await world()
     from sodam import cssfx
-    oh, of = cssfx.have_cssfx, cssfx.make_flip_tiles
+    oh, of = cssfx.have_cssfx, cssfx.make_motion_tiles      # _make_animated 는 flip 이면 make_motion_tiles 호출
 
-    async def fake_flip(spec, cols, rows=1, **kw):
+    async def fake_motion(spec, cols, rows=1, **kw):
         return [b"webmA", b"webmB", b"webmC"]
     cssfx.have_cssfx = lambda: True
-    cssfx.make_flip_tiles = fake_flip
+    cssfx.make_motion_tiles = fake_motion
     try:
         out = await TE.t_make_emoji(ctx(svc, bot), {"text": "일루왕", "style": "gold", "motion": "flip"})
     finally:
-        cssfx.have_cssfx, cssfx.make_flip_tiles = oh, of
+        cssfx.have_cssfx, cssfx.make_motion_tiles = oh, of
     assert "addemoji" in out and "움직이는" in out, out
     assert len(await EP.packs(db, MEM.id, "video")) == 1    # 동영상 팩에 들어감
     assert len(await EP.packs(db, MEM.id, "static")) == 0
