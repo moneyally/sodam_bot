@@ -23,17 +23,22 @@ log = logging.getLogger(__name__)
 
 # ── 부품 목록 (값만 늘리면 카드 자동 반영) ──────────────────────────────────────
 TYPES = [("text", "✍️ 글자"), ("photo", "🖼 사진"), ("billboard", "📢 전광판(가로 1줄)")]
-MATERIALS = [("chrome", "🔩 금속"), ("glass", "💎 유리"), ("holo", "🌈 무지개")]
-# 재질별 색상 → emojiv3 템플릿 번호 (TEMPLATES 와 짝). 없는 조합은 아예 안 보임.
+MATERIALS = [("chrome", "🔩 금속"), ("glass", "💎 유리"), ("holo", "🌈 무지개"), ("neon", "💡 네온"), ("fire", "🔥 불")]
+# 재질별 색상 → emojiv3 템플릿 번호 (TEMPLATES 와 짝). 없는 조합은 아예 안 보임. (2026-12-10 오너 '색 더')
 COLORS = {
-    "chrome": [("🔴 빨강", 1), ("🟡 금색", 2), ("🔵 파랑", 3), ("⚪ 실버", 4), ("🟣 보라", 9), ("💚 민트", 10)],
-    "glass": [("🔵 파랑", 5), ("🩷 핑크", 6), ("💚 민트", 7)],
-    "holo": [("🌈 무지개", 8)],
+    "chrome": [("🔴 빨강", 1), ("🟡 금색", 2), ("🔵 파랑", 3), ("⚪ 실버", 4), ("🟣 보라", 9), ("💚 민트", 10),
+               ("🟠 오렌지", 11), ("🩷 핑크", 12), ("💚 그린", 13)],
+    "glass": [("🔵 파랑", 5), ("🩷 핑크", 6), ("💚 민트", 7), ("🟣 보라", 14), ("🟡 골드", 15), ("❤️ 레드", 16)],
+    "holo": [("🌈 무지개", 8), ("🌸 파스텔", 20)],
+    "neon": [("🩵 사이안", 17), ("💗 핑크", 18)],
+    "fire": [("🔥 불꽃", 19)],
 }
-# 움직임·효과 한 카드에 (오너 '효과·블러도'). none=정지. 앞 4개=타일 순차(cssfx SEQ), 뒤=배너 전체 효과(anim.js).
+# 움직임·효과 한 카드에 (오너 '효과·블러도'). none=정지. flip·drop·stream·wave·rise=타일 순차(cssfx SEQ), 뒤=배너 전체 효과(anim.js).
 MOTIONS = [("none", "⏹ 정지"), ("flip", "🔄 뒤집기"), ("drop", "🌧 떨어지기"), ("stream", "⌨️ 스트리밍"),
-           ("wave", "〰 물결"), ("sweep", "✨ 빛쓸기"), ("flow", "🌈 색흐름"), ("pulse", "💫 빛남"),
-           ("blur", "🌫 흐림(블러)"), ("flicker", "⚡ 네온")]
+           ("wave", "〰 물결"), ("rise", "🌱 솟기"), ("sweep", "✨ 빛쓸기"), ("flow", "🌈 색흐름"),
+           ("pulse", "💫 빛남"), ("shimmer", "🫧 광택"), ("blur", "🌫 흐림(블러)"), ("flicker", "⚡ 네온"),
+           ("rock", "🎲 3D 흔들")]
+PER_PAGE = 6               # 색상·움직임 많으면 페이지로 나눔 (다음/이전)
 # 타일 배치 (오너 '가로 1줄 조각타일 이모지는?'). row=가로 한 줄 전광판 · auto=비율대로 격자.
 TILES_TEXT = [("row", "↔️ 가로 1줄 (전광판)"), ("auto", "▦ 자동 격자")]
 TILES_PHOTO = [("row", "↔️ 가로 1줄"), ("auto", "▦ 자동 격자")]
@@ -116,6 +121,16 @@ async def _render(svc, cid: int, d: dict) -> tuple[str, InlineKeyboardMarkup]:
     async def back(drop_keys: set):
         return [_b("⬅ 뒤로", await _tok(svc, uid, cid, {k: v for k, v in d.items() if k not in drop_keys}))]
 
+    async def nav(pg: int, total: int):
+        """⬅ 이전 / 다음 ➡ 페이지 버튼 (pg 만 바꿈). 많을 때만."""
+        row: list = []
+        base = {k: v for k, v in d.items() if k != "pg"}
+        if pg > 0:
+            row.append(_b("⬅ 이전", await _tok(svc, uid, cid, {**base, "pg": pg - 1})))
+        if (pg + 1) * PER_PAGE < total:
+            row.append(_b("다음 ➡", await _tok(svc, uid, cid, {**base, "pg": pg + 1})))
+        return row
+
     if step == "type":
         head = "🧩 <b>어떤 이모지로 만들까?</b>"
         rows += await pack(TYPES, 3, lambda kv: (kv[1], {**d, "type": kv[0]}))
@@ -124,22 +139,33 @@ async def _render(svc, cid: int, d: dict) -> tuple[str, InlineKeyboardMarkup]:
 
         def mat_next(kv):
             key = kv[0]
-            nxt = {**d, "material": key}
-            if key == "holo":                       # 무지개는 색 하나뿐 → design 바로
-                nxt["design"] = COLORS["holo"][0][1]
+            nxt = {k: v for k, v in d.items() if k != "pg"}
+            nxt["material"] = key
+            if len(COLORS.get(key, [])) == 1:       # 색이 하나뿐인 재질(불)은 색 단계 건너뜀 → design 바로
+                nxt["design"] = COLORS[key][0][1]
             return kv[1], nxt
         rows += await pack(MATERIALS, 3, mat_next)
         rows.append(await back({"type"}))
     elif step == "color":
         mat = d.get("material", "chrome")
+        items = COLORS.get(mat, COLORS["chrome"])
+        pg = int(d.get("pg", 0))
+        chunk = items[pg * PER_PAGE:(pg + 1) * PER_PAGE]
         head = f"🎨 <b>색 골라</b>  ({_MAT_LABEL.get(mat, mat)})"
-        rows += await pack(COLORS.get(mat, COLORS["chrome"]), 3,
-                           lambda c: (c[0], {**d, "design": c[1]}))
-        rows.append(await back({"material", "design"}))
+        rows += await pack(chunk, 3, lambda c: (c[0], {**{k: v for k, v in d.items() if k != "pg"}, "design": c[1]}))
+        nv = await nav(pg, len(items))
+        if nv:
+            rows.append(nv)
+        rows.append(await back({"material", "design", "pg"}))
     elif step == "motion":
+        pg = int(d.get("pg", 0))
+        chunk = MOTIONS[pg * PER_PAGE:(pg + 1) * PER_PAGE]
         head = "🎬 <b>움직임·효과?</b>  (정지면 안 움직여)"
-        rows += await pack(MOTIONS, 3, lambda kv: (kv[1], {**d, "motion": kv[0]}))
-        drop = {"type"} if d["type"] == "photo" else {"design"}   # 사진은 앞이 종류, 글자는 색
+        rows += await pack(chunk, 3, lambda kv: (kv[1], {**{k: v for k, v in d.items() if k != "pg"}, "motion": kv[0]}))
+        nv = await nav(pg, len(MOTIONS))
+        if nv:
+            rows.append(nv)
+        drop = {"type", "pg"} if d["type"] == "photo" else {"design", "pg"}   # 사진은 앞이 종류, 글자는 색
         rows.append(await back(drop))
     elif step == "tiles":
         items = TILES_PHOTO if d["type"] == "photo" else TILES_TEXT
@@ -199,7 +225,11 @@ async def _build(svc, bot, cid: int, d: dict) -> None:
     uid = int(d["u"])
     s = await svc.db.get_settings(cid)
     caller = User(uid, d.get("n") or "님", False, username=d.get("un"))
-    ctx = ToolCtx(svc, bot, cid, caller, Role.MEMBER, s)
+    try:                                    # 진짜 역할로 (오너는 하루 한도 면제 — MEMBER 로 박으면 오너가 한도에 걸림)
+        role = await svc.perms.role(bot, cid, uid)
+    except Exception:                        # noqa: BLE001
+        role = Role.MEMBER
+    ctx = ToolCtx(svc, bot, cid, caller, role, s)
     typ = d.get("type", "text")
     a: dict = {"_picked": True, "text": d.get("tx", "")}
     a["source"] = "photo" if typ == "photo" else "text"
@@ -216,7 +246,15 @@ async def _build(svc, bot, cid: int, d: dict) -> None:
     elif d.get("tiles"):
         a["tiles"] = d["tiles"]
     try:
-        await t_make_emoji(ctx, a)
+        res = await t_make_emoji(ctx, a)
+        # 성공하면 t_make_emoji 가 스스로 미리보기·링크를 보내고 ctx.quiet=True 로 둠.
+        # 한도 초과·꺼짐·실패는 안내 문자열만 돌려주고 아무 것도 안 보냄 → 그걸 버리지 말고 사용자에게 보여줌
+        # (예전엔 버려서 '만들기 눌렀는데 몇 분째 아무 말 없음' — 2026-12-10 오너).
+        if res and not getattr(ctx, "quiet", False):
+            try:
+                await bot.send_message(cid, res[:400])
+            except Exception:                # noqa: BLE001
+                pass
     except Exception:
         log.exception("emoji wizard build failed chat=%s", cid)
 

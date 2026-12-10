@@ -48,11 +48,44 @@ TEMPLATES: dict[int, dict] = {
     10: {"name": "💠 민트 크롬", "style": "chrome", "font": "BlackHanSans", "effect": "pulse", "accent": "#7dffd6",
         "grad": "#ffffff 0%,#d9fff3 16%,#6effd0 34%,#15e6a8 50%,#eafff8 54%,#10c793 64%,#0a7d5c 84%,#044033 100%",
         "stroke": "3px #022b20", "depth": 7, "depthColor": "#064a38", "glow": 16, "glowColor": "rgba(70,255,210,.6)"},
+    # ── 크롬 추가 색 (2026-12-10 오너 '색 더') ──
+    11: {"name": "🟠 오렌지 크롬", "style": "chrome", "font": "BlackHanSans", "effect": "shine", "accent": "#ff9d2e",
+        "grad": "#fffaf2 0%,#ffe6c0 16%,#ffb866 32%,#ff8a1e 46%,#fff4e6 50%,#f57a12 56%,#b85a0c 76%,#5a2e06 100%",
+        "stroke": "3px #2e1505", "depth": 8, "depthColor": "#5a3208", "glow": 13, "glowColor": "rgba(255,150,40,.55)"},
+    12: {"name": "🩷 핑크 크롬", "style": "chrome", "font": "BlackHanSans", "effect": "shine", "accent": "#ff5aa6",
+        "grad": "#fff5fa 0%,#ffd9ec 16%,#ff9ec8 32%,#ff5aa6 46%,#fff0f7 50%,#f03d8e 56%,#b01a5e 76%,#5a0a2e 100%",
+        "stroke": "3px #2e0518", "depth": 8, "depthColor": "#5a0a30", "glow": 13, "glowColor": "rgba(255,90,170,.55)"},
+    13: {"name": "💚 그린 크롬", "style": "chrome", "font": "BlackHanSans", "effect": "shine", "accent": "#2ee65a",
+        "grad": "#f4fff6 0%,#d0ffd9 16%,#7cffa0 32%,#1ee65a 46%,#eafff0 50%,#12c74a 56%,#0a7d30 76%,#04401a 100%",
+        "stroke": "3px #052e12", "depth": 8, "depthColor": "#085a28", "glow": 13, "glowColor": "rgba(60,230,90,.55)"},
+    # ── 글래스 추가 색 ──
+    14: {"name": "🟣 퍼플 글래스", "style": "glass", "font": "BlackHanSans", "effect": "pulse", "accent": "#8a4cff",
+        "glassGrad": "linear-gradient(180deg,rgba(255,255,255,.97) 0%,rgba(240,232,255,.82) 20%,rgba(190,150,255,.5) 46%,rgba(140,80,255,.44) 56%,rgba(90,30,200,.62) 100%)",
+        "glowCore": "#8a4cff", "stroke": "2px rgba(255,255,255,.6)", "glow": 16, "glowColor": "rgba(150,100,255,.55)"},
+    15: {"name": "🟡 골드 글래스", "style": "glass", "font": "BlackHanSans", "effect": "pulse", "accent": "#f2bc12",
+        "glassGrad": "linear-gradient(180deg,rgba(255,255,255,.97) 0%,rgba(255,248,224,.82) 20%,rgba(255,225,130,.5) 46%,rgba(245,195,30,.46) 56%,rgba(180,130,20,.62) 100%)",
+        "glowCore": "#f2bc12", "stroke": "2px rgba(255,255,255,.6)", "glow": 16, "glowColor": "rgba(255,210,90,.55)"},
+    16: {"name": "❤️ 레드 글래스", "style": "glass", "font": "BlackHanSans", "effect": "pulse", "accent": "#ff3d3d",
+        "glassGrad": "linear-gradient(180deg,rgba(255,255,255,.97) 0%,rgba(255,230,230,.82) 20%,rgba(255,150,150,.5) 46%,rgba(255,70,70,.46) 56%,rgba(200,20,20,.62) 100%)",
+        "glowCore": "#ff3d3d", "stroke": "2px rgba(255,255,255,.6)", "glow": 16, "glowColor": "rgba(255,90,90,.55)"},
+    # ── 💡 네온 (흰 코어 + 색 테두리 + 다중 글로우) ──
+    17: {"name": "🩵 네온 사이안", "style": "neon", "font": "BlackHanSans", "effect": "flicker", "accent": "#2bf5ff",
+        "neon": "#2bf5ff", "glow": 14, "glowColor": "rgba(43,245,255,.8)"},
+    18: {"name": "💗 네온 핑크", "style": "neon", "font": "BlackHanSans", "effect": "flicker", "accent": "#ff4fd0",
+        "neon": "#ff4fd0", "glow": 14, "glowColor": "rgba(255,80,210,.8)"},
+    # ── 🔥 불 ──
+    19: {"name": "🔥 불꽃", "style": "fire", "font": "BlackHanSans", "effect": "flicker", "accent": "#ff7a1e",
+        "grad": "#fff7d6 0%,#ffe08a 18%,#ffb02e 38%,#ff6a14 58%,#ff2e0e 78%,#b31400 100%",
+        "stroke": "3px #5a1400", "glow": 18, "glowColor": "rgba(255,120,30,.72)"},
+    # ── 🌸 홀로 변형 ──
+    20: {"name": "🌸 파스텔 홀로", "style": "holo", "font": "BlackHanSans", "effect": "flow", "accent": "#d1a0ff",
+        "grad": "#ffd1ec 0%,#d1c4ff 25%,#c4f0ff 50%,#d1ffe0 72%,#fff6c4 100%",
+        "stroke": "2px rgba(255,255,255,.7)", "glow": 15, "glowColor": "rgba(210,160,255,.6)"},
 }
 DEFAULT_TEMPLATE = 2
 
 # 재질 설명 (주문 메뉴용)
-STYLE_LABEL = {"chrome": "금속", "glass": "유리", "holo": "무지개"}
+STYLE_LABEL = {"chrome": "금속", "glass": "유리", "holo": "무지개", "fire": "불", "neon": "네온"}
 # 효과 사람말 이름 (주문 메뉴·안내). flip·sweep 은 타일 단위 순차 효과(anim.js EFFECTS 아님 — make_flip_tiles/빛쓸기).
 EFFECT_LABEL = {
     "flip": "순차 뒤집기", "sweep": "빛쓸기", "shine": "빛 흐름", "shimmer": "광택",

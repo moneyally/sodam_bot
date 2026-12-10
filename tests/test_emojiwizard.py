@@ -75,15 +75,39 @@ async def color_filtered_by_material():
 
 
 @test
-async def motion_and_tiles_cards():
+async def materials_and_colors_are_plenty():
     db, svc, bot = await _world()
-    # 움직임·효과 카드: 블러(흐림)·뒤집기·정지 다 있어야 (오너 '효과·블러도')
-    _, kb = await W._render(svc, ROOM, {"u": MEM.id, "type": "text", "material": "chrome", "design": 3})
+    # 재질 카드: 금속·유리·무지개·네온·불 5개 (오너 '재질 이거밖에없나')
+    _, kb = await W._render(svc, ROOM, {"u": MEM.id, "type": "text"})
+    mats = [b.text for row in kb.inline_keyboard for b in row]
+    for want in ("금속", "유리", "무지개", "네온", "불"):
+        assert any(want in x for x in mats), f"{want} 재질 있어야: {mats}"
+    # 불은 색 하나뿐 → 색 단계 건너뜀 (재질 고르면 design 자동)
+    assert len(W.COLORS["fire"]) == 1
+    # 금속 색 9개(페이지 넘어감) · 유리 6개 (오너 '색도 이거밖에없나')
+    assert len(W.COLORS["chrome"]) >= 9 and len(W.COLORS["glass"]) >= 6
+
+
+@test
+async def motion_paginates_with_next():
+    db, svc, bot = await _world()
+    base = {"u": MEM.id, "type": "text", "material": "chrome", "design": 3}
+    # 1페이지: 정지·뒤집기 + '다음' 버튼 (오너 '다음버튼이없네')
+    _, kb = await W._render(svc, ROOM, base)
     m = [b.text for row in kb.inline_keyboard for b in row]
-    assert any("흐림" in x for x in m) and any("뒤집기" in x for x in m) and any("정지" in x for x in m)
-    # 타일 배치 카드: 가로 1줄(전광판)·자동 격자 (오너 '가로 1줄 조각타일')
-    _, kb2 = await W._render(svc, ROOM, {"u": MEM.id, "type": "text", "material": "chrome", "design": 3, "motion": "none"})
-    t = [b.text for row in kb2.inline_keyboard for b in row]
+    assert any("정지" in x for x in m) and any("뒤집기" in x for x in m)
+    assert any("다음" in x for x in m), "움직임 많으면 '다음' 페이지 버튼이 있어야"
+    # 2페이지: 흐림(블러)·네온 (오너 '효과·블러도')
+    _, kb2 = await W._render(svc, ROOM, {**base, "pg": 1})
+    m2 = [b.text for row in kb2.inline_keyboard for b in row]
+    assert any("흐림" in x for x in m2) and any("이전" in x for x in m2)
+
+
+@test
+async def tiles_card_has_row_and_grid():
+    db, svc, bot = await _world()
+    _, kb = await W._render(svc, ROOM, {"u": MEM.id, "type": "text", "material": "chrome", "design": 3, "motion": "none"})
+    t = [b.text for row in kb.inline_keyboard for b in row]
     assert any("가로 1줄" in x for x in t) and any("격자" in x for x in t)
 
 
@@ -112,6 +136,41 @@ async def build_passes_picked_color_not_gold():
                                         "design": 1, "motion": "none", "tx": "절루강"})
         assert captured.get("design") == 1 and captured.get("tiles") == "row"
         assert "motion" not in captured, "정지면 motion 안 넘김"
+    finally:
+        TE.t_make_emoji = orig
+
+
+@test
+async def build_shows_notice_instead_of_silence():
+    """오너 '만들기 눌렀는데 8분째 아무 말 없음': 한도초과 등 안내 문자열을 버리지 말고 보내야.
+    + 진짜 역할로 실행(오너는 한도 면제) — MEMBER 로 박으면 오너가 한도에 걸림."""
+    import sodam.panels.tileemoji as TE
+    db, svc, bot = await _world()
+    seen: dict = {}
+
+    async def fake_cap(ctx, a):
+        seen["role"] = int(ctx.role)             # 진짜 역할이 넘어왔는지
+        return "커스텀 이모지는 한 사람 하루 5개까지예요."   # quiet 안 켬 = 안내 문자열
+    orig = TE.t_make_emoji
+    TE.t_make_emoji = fake_cap
+    svc.perms.owner_ids = {MEM.id}               # 이 사람을 오너로 → _build 가 OWNER 로 실행해야 (한도 면제)
+    try:
+        await W._build(svc, bot, ROOM, {"u": MEM.id, "type": "text", "material": "chrome",
+                                        "design": 2, "motion": "none", "tiles": "row", "tx": "x"})
+        msgs = [x[2] for x in bot.calls if x[0] == "send_message"]
+        assert any("하루 5개" in (m or "") for m in msgs), "안내를 버리지 말고 사용자에게 보내야 (옛 버그: 침묵)"
+        assert seen.get("role") == int(W.Role.OWNER), "오너는 OWNER 역할로 실행해야 (하드코딩 MEMBER 면 한도에 걸림)"
+        # 성공(quiet=True)이면 내부용 문자열은 안 보냄
+        bot.calls.clear()
+
+        async def fake_ok(ctx, a):
+            ctx.quiet = True
+            return "성공 내부메시지(AI 용이라 사용자에 안 보냄)"
+        TE.t_make_emoji = fake_ok
+        await W._build(svc, bot, ROOM, {"u": MEM.id, "type": "text", "material": "chrome",
+                                        "design": 2, "motion": "none", "tiles": "row", "tx": "x"})
+        msgs2 = [x[2] for x in bot.calls if x[0] == "send_message"]
+        assert not any("내부메시지" in (m or "") for m in msgs2), "성공 시 내부 문자열은 안 보내야"
     finally:
         TE.t_make_emoji = orig
 
