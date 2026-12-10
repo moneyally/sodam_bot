@@ -141,6 +141,41 @@ async def build_passes_picked_color_not_gold():
 
 
 @test
+async def build_shows_notice_instead_of_silence():
+    """오너 '만들기 눌렀는데 8분째 아무 말 없음': 한도초과 등 안내 문자열을 버리지 말고 보내야.
+    + 진짜 역할로 실행(오너는 한도 면제) — MEMBER 로 박으면 오너가 한도에 걸림."""
+    import sodam.panels.tileemoji as TE
+    db, svc, bot = await _world()
+    seen: dict = {}
+
+    async def fake_cap(ctx, a):
+        seen["role"] = int(ctx.role)             # 진짜 역할이 넘어왔는지
+        return "커스텀 이모지는 한 사람 하루 5개까지예요."   # quiet 안 켬 = 안내 문자열
+    orig = TE.t_make_emoji
+    TE.t_make_emoji = fake_cap
+    svc.perms.owner_ids = {MEM.id}               # 이 사람을 오너로 → _build 가 OWNER 로 실행해야 (한도 면제)
+    try:
+        await W._build(svc, bot, ROOM, {"u": MEM.id, "type": "text", "material": "chrome",
+                                        "design": 2, "motion": "none", "tiles": "row", "tx": "x"})
+        msgs = [x[2] for x in bot.calls if x[0] == "send_message"]
+        assert any("하루 5개" in (m or "") for m in msgs), "안내를 버리지 말고 사용자에게 보내야 (옛 버그: 침묵)"
+        assert seen.get("role") == int(W.Role.OWNER), "오너는 OWNER 역할로 실행해야 (하드코딩 MEMBER 면 한도에 걸림)"
+        # 성공(quiet=True)이면 내부용 문자열은 안 보냄
+        bot.calls.clear()
+
+        async def fake_ok(ctx, a):
+            ctx.quiet = True
+            return "성공 내부메시지(AI 용이라 사용자에 안 보냄)"
+        TE.t_make_emoji = fake_ok
+        await W._build(svc, bot, ROOM, {"u": MEM.id, "type": "text", "material": "chrome",
+                                        "design": 2, "motion": "none", "tiles": "row", "tx": "x"})
+        msgs2 = [x[2] for x in bot.calls if x[0] == "send_message"]
+        assert not any("내부메시지" in (m or "") for m in msgs2), "성공 시 내부 문자열은 안 보내야"
+    finally:
+        TE.t_make_emoji = orig
+
+
+@test
 async def confirm_then_only_requester_can_press():
     from sodam.menu import PanelCtx
     db, svc, bot = await _world()

@@ -225,7 +225,11 @@ async def _build(svc, bot, cid: int, d: dict) -> None:
     uid = int(d["u"])
     s = await svc.db.get_settings(cid)
     caller = User(uid, d.get("n") or "님", False, username=d.get("un"))
-    ctx = ToolCtx(svc, bot, cid, caller, Role.MEMBER, s)
+    try:                                    # 진짜 역할로 (오너는 하루 한도 면제 — MEMBER 로 박으면 오너가 한도에 걸림)
+        role = await svc.perms.role(bot, cid, uid)
+    except Exception:                        # noqa: BLE001
+        role = Role.MEMBER
+    ctx = ToolCtx(svc, bot, cid, caller, role, s)
     typ = d.get("type", "text")
     a: dict = {"_picked": True, "text": d.get("tx", "")}
     a["source"] = "photo" if typ == "photo" else "text"
@@ -242,7 +246,15 @@ async def _build(svc, bot, cid: int, d: dict) -> None:
     elif d.get("tiles"):
         a["tiles"] = d["tiles"]
     try:
-        await t_make_emoji(ctx, a)
+        res = await t_make_emoji(ctx, a)
+        # 성공하면 t_make_emoji 가 스스로 미리보기·링크를 보내고 ctx.quiet=True 로 둠.
+        # 한도 초과·꺼짐·실패는 안내 문자열만 돌려주고 아무 것도 안 보냄 → 그걸 버리지 말고 사용자에게 보여줌
+        # (예전엔 버려서 '만들기 눌렀는데 몇 분째 아무 말 없음' — 2026-12-10 오너).
+        if res and not getattr(ctx, "quiet", False):
+            try:
+                await bot.send_message(cid, res[:400])
+            except Exception:                # noqa: BLE001
+                pass
     except Exception:
         log.exception("emoji wizard build failed chat=%s", cid)
 

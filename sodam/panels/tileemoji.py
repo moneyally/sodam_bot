@@ -108,7 +108,9 @@ def _wants_wizard(ctx: ToolCtx, a: dict, source: str) -> bool:
     return True
 
 
-register_setting("emoji_daily", 5, "하루 커스텀 이모지 만들기(개)", range_=(0, 30))   # 0 = 끔. 글자는 비용 거의 0, 사진은 하루 한도만
+# 하루 한도: 커스텀 이모지 제작은 AI 토큰 0원(크로미움·PIL·ffmpeg 렌더만, OpenAI 안 씀) — 2026-12-10 오너 '토큰 안 나가면 풀어'.
+# 그래서 기본을 넉넉히(30). 완전 무제한(0=끔 아님)은 안 함: 토큰이 아니라 ① 렌더 CPU(장당 7~20초) ② 텔레그램 팩 도배 밴 위험 때문.
+register_setting("emoji_daily", 30, "하루 커스텀 이모지 만들기(개)", range_=(0, 100))   # 0 = 끔. 오너는 면제(무제한)
 MAX_TILES = 24
 FIRST_MAX = 50                      # createNewStickerSet 한 번에 올리는 최대
 
