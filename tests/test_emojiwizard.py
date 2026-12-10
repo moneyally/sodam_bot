@@ -1,9 +1,13 @@
 """🧩 이모지 역질문 카드 (프레임워크): python tests/run_all.py emojiwizard
-종류 → 디자인(페이지) → 움직임 → 확인 카드. 사진은 디자인 건너뜀. 상태는 토큰 arg 에 담겨 재시작에 삶.
+종류 → 재질 → 색상 → 움직임·효과 → 타일배치 → 확인 (개별 카드). 사진은 재질·색상 건너뜀.
+무지개는 색 하나뿐이라 색 단계 건너뜀. 전광판은 타일=가로1줄 고정이라 타일 단계 건너뜀.
+상태는 토큰 arg 에 담겨 재시작에 삶.
 뮤테이션:
- 1) _step_of 가 사진인데 design 요구 → photo_skips_design FAIL
+ 1) _step_of 가 재질/색상 단계를 건너뛰면 → step_order FAIL
  2) start 가 reply_markup 없이 보냄 → start_posts_a_button_card FAIL
- 3) design 페이지네이션 '다음' 안 만듦 → design_step_paginates FAIL
+ 3) 색상 카드가 재질로 안 거름(유리에 빨강 보임) → color_filtered FAIL
+ 4) _build 가 design 안 넘기고 골드로 감 → build_passes_picked_color FAIL (오너 '노란색 하드코딩' 버그)
+ 5) 움직임 카드에 blur(흐림) 없음 / 타일 카드에 가로1줄 없음 → motion_and_tiles_cards FAIL
 """
 import sys
 from pathlib import Path
@@ -28,13 +32,21 @@ async def _world():
 
 
 @test
-async def step_order_and_photo_skips_design():
+async def step_order_skips_right_axes():
     assert W._step_of({}) == "type"
-    assert W._step_of({"type": "text"}) == "design"
-    assert W._step_of({"type": "text", "design": 2}) == "motion"
-    assert W._step_of({"type": "text", "design": 2, "motion": "flip"}) == "confirm"
-    # 사진은 재질 디자인이 없어 바로 움직임으로
+    assert W._step_of({"type": "text"}) == "material"
+    assert W._step_of({"type": "text", "material": "chrome"}) == "color"
+    assert W._step_of({"type": "text", "material": "chrome", "design": 3}) == "motion"
+    assert W._step_of({"type": "text", "material": "chrome", "design": 3, "motion": "flip"}) == "tiles"
+    assert W._step_of({"type": "text", "material": "chrome", "design": 3, "motion": "flip", "tiles": "row"}) == "confirm"
+    # 무지개는 색 하나뿐 → 재질 고를 때 design 자동 → 색 단계 건너뜀
+    assert W._step_of({"type": "text", "material": "holo", "design": 8}) == "motion"
+    # 전광판은 타일=가로1줄 고정이라 타일 단계 없음
+    assert W._step_of({"type": "billboard", "material": "chrome", "design": 2, "motion": "none"}) == "confirm"
+    # 사진은 재질·색상 건너뜀
     assert W._step_of({"type": "photo"}) == "motion"
+    assert W._step_of({"type": "photo", "motion": "none"}) == "tiles"
+    assert W._step_of({"type": "photo", "motion": "none", "tiles": "auto"}) == "confirm"
 
 
 @test
@@ -48,24 +60,67 @@ async def start_posts_a_button_card():
 
 
 @test
-async def design_step_paginates_and_motion_shows():
+async def color_filtered_by_material():
     db, svc, bot = await _world()
+    # 재질 카드: 금속·유리·무지개
     txt, kb = await W._render(svc, ROOM, {"u": MEM.id, "type": "text"})
-    assert "디자인" in txt
     labels = [b.text for row in kb.inline_keyboard for b in row]
-    assert any("다음" in x for x in labels), "디자인 많으면 '다음' 페이지 버튼"
-    # 움직임 단계
-    txt2, kb2 = await W._render(svc, ROOM, {"u": MEM.id, "type": "text", "design": 2})
-    labels2 = [b.text for row in kb2.inline_keyboard for b in row]
-    assert any("뒤집기" in x for x in labels2) and any("정지" in x for x in labels2)
+    assert any("금속" in x for x in labels) and any("유리" in x for x in labels) and any("무지개" in x for x in labels)
+    # 유리 색상 카드: 유리에 있는 색(파랑·핑크·민트)만, 빨강·실버는 없음
+    txt2, kb2 = await W._render(svc, ROOM, {"u": MEM.id, "type": "text", "material": "glass"})
+    assert "색 골라" in txt2
+    cl = [b.text for row in kb2.inline_keyboard for b in row]
+    assert any("핑크" in x for x in cl) and any("파랑" in x for x in cl)
+    assert not any("빨강" in x for x in cl) and not any("실버" in x for x in cl), "유리엔 빨강·실버 없음"
+
+
+@test
+async def motion_and_tiles_cards():
+    db, svc, bot = await _world()
+    # 움직임·효과 카드: 블러(흐림)·뒤집기·정지 다 있어야 (오너 '효과·블러도')
+    _, kb = await W._render(svc, ROOM, {"u": MEM.id, "type": "text", "material": "chrome", "design": 3})
+    m = [b.text for row in kb.inline_keyboard for b in row]
+    assert any("흐림" in x for x in m) and any("뒤집기" in x for x in m) and any("정지" in x for x in m)
+    # 타일 배치 카드: 가로 1줄(전광판)·자동 격자 (오너 '가로 1줄 조각타일')
+    _, kb2 = await W._render(svc, ROOM, {"u": MEM.id, "type": "text", "material": "chrome", "design": 3, "motion": "none"})
+    t = [b.text for row in kb2.inline_keyboard for b in row]
+    assert any("가로 1줄" in x for x in t) and any("격자" in x for x in t)
+
+
+@test
+async def build_passes_picked_color_not_gold():
+    """오너 버그: 색을 골라도 골드로 나옴 → _build 가 고른 design(색 템플릿)·타일·움직임을 그대로 넘겨야."""
+    import sodam.panels.tileemoji as TE
+    db, svc, bot = await _world()
+    captured: dict = {}
+
+    async def fake_make(ctx, a):
+        captured.update(a)
+        return "ok"
+    orig = TE.t_make_emoji
+    TE.t_make_emoji = fake_make
+    try:
+        # 유리 핑크(=템플릿 6) + 블러 + 가로1줄 고름 → 골드(2) 아니어야
+        await W._build(svc, bot, ROOM, {"u": MEM.id, "type": "text", "material": "glass",
+                                        "design": 6, "motion": "blur", "tiles": "row", "tx": "절루강"})
+        assert captured.get("design") == 6, f"고른 색(6)이 넘어가야 (골드 아님): {captured.get('design')}"
+        assert captured.get("motion") == "blur" and captured.get("tiles") == "row"
+        assert captured.get("source") == "text" and captured.get("_picked") is True
+        # 전광판은 타일 가로1줄 고정
+        captured.clear()
+        await W._build(svc, bot, ROOM, {"u": MEM.id, "type": "billboard", "material": "chrome",
+                                        "design": 1, "motion": "none", "tx": "절루강"})
+        assert captured.get("design") == 1 and captured.get("tiles") == "row"
+        assert "motion" not in captured, "정지면 motion 안 넘김"
+    finally:
+        TE.t_make_emoji = orig
 
 
 @test
 async def confirm_then_only_requester_can_press():
     from sodam.menu import PanelCtx
     db, svc, bot = await _world()
-    # 확인 단계 렌더
-    d = {"u": MEM.id, "type": "text", "design": 2, "motion": "flip"}
+    d = {"u": MEM.id, "type": "text", "material": "chrome", "design": 3, "motion": "flip", "tiles": "row"}
     txt, kb = await W._render(svc, ROOM, d)
     assert "이대로 만들까" in txt and any("만들기" in b.text for row in kb.inline_keyboard for b in row)
     # 다른 사람이 누르면 거절
