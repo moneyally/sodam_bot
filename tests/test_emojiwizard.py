@@ -75,15 +75,39 @@ async def color_filtered_by_material():
 
 
 @test
-async def motion_and_tiles_cards():
+async def materials_and_colors_are_plenty():
     db, svc, bot = await _world()
-    # 움직임·효과 카드: 블러(흐림)·뒤집기·정지 다 있어야 (오너 '효과·블러도')
-    _, kb = await W._render(svc, ROOM, {"u": MEM.id, "type": "text", "material": "chrome", "design": 3})
+    # 재질 카드: 금속·유리·무지개·네온·불 5개 (오너 '재질 이거밖에없나')
+    _, kb = await W._render(svc, ROOM, {"u": MEM.id, "type": "text"})
+    mats = [b.text for row in kb.inline_keyboard for b in row]
+    for want in ("금속", "유리", "무지개", "네온", "불"):
+        assert any(want in x for x in mats), f"{want} 재질 있어야: {mats}"
+    # 불은 색 하나뿐 → 색 단계 건너뜀 (재질 고르면 design 자동)
+    assert len(W.COLORS["fire"]) == 1
+    # 금속 색 9개(페이지 넘어감) · 유리 6개 (오너 '색도 이거밖에없나')
+    assert len(W.COLORS["chrome"]) >= 9 and len(W.COLORS["glass"]) >= 6
+
+
+@test
+async def motion_paginates_with_next():
+    db, svc, bot = await _world()
+    base = {"u": MEM.id, "type": "text", "material": "chrome", "design": 3}
+    # 1페이지: 정지·뒤집기 + '다음' 버튼 (오너 '다음버튼이없네')
+    _, kb = await W._render(svc, ROOM, base)
     m = [b.text for row in kb.inline_keyboard for b in row]
-    assert any("흐림" in x for x in m) and any("뒤집기" in x for x in m) and any("정지" in x for x in m)
-    # 타일 배치 카드: 가로 1줄(전광판)·자동 격자 (오너 '가로 1줄 조각타일')
-    _, kb2 = await W._render(svc, ROOM, {"u": MEM.id, "type": "text", "material": "chrome", "design": 3, "motion": "none"})
-    t = [b.text for row in kb2.inline_keyboard for b in row]
+    assert any("정지" in x for x in m) and any("뒤집기" in x for x in m)
+    assert any("다음" in x for x in m), "움직임 많으면 '다음' 페이지 버튼이 있어야"
+    # 2페이지: 흐림(블러)·네온 (오너 '효과·블러도')
+    _, kb2 = await W._render(svc, ROOM, {**base, "pg": 1})
+    m2 = [b.text for row in kb2.inline_keyboard for b in row]
+    assert any("흐림" in x for x in m2) and any("이전" in x for x in m2)
+
+
+@test
+async def tiles_card_has_row_and_grid():
+    db, svc, bot = await _world()
+    _, kb = await W._render(svc, ROOM, {"u": MEM.id, "type": "text", "material": "chrome", "design": 3, "motion": "none"})
+    t = [b.text for row in kb.inline_keyboard for b in row]
     assert any("가로 1줄" in x for x in t) and any("격자" in x for x in t)
 
 

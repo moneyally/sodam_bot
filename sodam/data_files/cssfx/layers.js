@@ -50,6 +50,24 @@ function buildLayers(spec){
   background:linear-gradient(180deg,rgba(255,255,255,.9) 0%,rgba(255,255,255,.25) 20%,rgba(255,255,255,0) 38%);
   -webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;}`;
     layers = `<span id="glow" class="g">${T}</span><span id="t" class="g">${T}</span><span id="hi" class="g">${T}</span>`;
+  } else if (style === 'fire') {   // 🔥 불 — 따뜻한 불꽃 그라데이션 + 주황 글로우 (metal back 없음)
+    const fg = grad || '#fff7d6 0%,#ffe08a 18%,#ffb02e 38%,#ff6a14 58%,#ff2e0e 78%,#b31400 100%';
+    baseFilter = `drop-shadow(0 2px 4px rgba(90,20,0,.55)) drop-shadow(0 0 ${spec.glow || 18}px ${spec.glowColor || 'rgba(255,120,30,.72)'})`;
+    css = `
+ #glow{position:absolute;left:${padL}px;top:${padT}px;z-index:1;color:#ff7a1e;-webkit-text-fill-color:#ff7a1e;filter:blur(${spec.blur || 22}px);opacity:.7;}
+ #t{position:relative;z-index:2;background:linear-gradient(${spec.angle || '185deg'},${fg});-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;
+  paint-order:stroke fill;-webkit-text-stroke:${spec.stroke || '3px #5a1400'};filter:${baseFilter};}
+ #hi{position:absolute;left:${padL}px;top:${padT}px;z-index:3;
+  background:linear-gradient(180deg,rgba(255,255,255,.92) 0%,rgba(255,255,255,.3) 20%,rgba(255,255,255,0) 40%);
+  -webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;}`;
+    layers = `<span id="glow" class="g">${T}</span><span id="t" class="g">${T}</span><span id="hi" class="g">${T}</span>`;
+  } else if (style === 'neon') {   // 💡 네온 — 흰 코어 + 색 테두리 + 다중 글로우(네온관)
+    const nc = spec.neon || '#2bf5ff';
+    baseFilter = `drop-shadow(0 0 3px ${nc}) drop-shadow(0 0 ${spec.glow || 13}px ${nc}) drop-shadow(0 0 ${(spec.glow || 13) * 2}px ${spec.glowColor || nc})`;
+    css = `
+ #t{position:relative;z-index:2;color:rgba(255,255,255,.97);-webkit-text-fill-color:rgba(255,255,255,.97);
+  paint-order:stroke fill;-webkit-text-stroke:${spec.stroke || ('2.5px ' + nc)};filter:${baseFilter};}`;
+    layers = `<span id="t" class="g">${T}</span>`;
   } else {  // chrome
     const depth = spec.depth || 8;
     const dcol = spec.depthColor || '#5a0000';

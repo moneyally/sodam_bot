@@ -38,7 +38,8 @@ _MOTION_MAP = {"sweep": "shine", "빛쓸기": "shine", "shine": "shine", "flow":
                "flip": "flip", "뒤집기": "flip", "뒤집": "flip",
                "drop": "drop", "떨어": "drop", "낙하": "drop", "뚝뚝": "drop",
                "stream": "stream", "스트리밍": "stream", "타자": "stream", "한글자": "stream", "한 글자": "stream", "나타": "stream",
-               "wave": "wave", "물결": "wave", "출렁": "wave", "파도": "wave"}
+               "wave": "wave", "물결": "wave", "출렁": "wave", "파도": "wave",
+               "rise": "rise", "솟": "rise", "솟기": "rise", "올라": "rise"}
 _ANIM_MOTIONS = set(_MOTION_MAP) | {"gif", "움직", "애니", "영상", "동영상", "animate", "animated"}
 
 
