@@ -135,6 +135,16 @@ async def _prompt(svc: Services, bot, chat_id: int, user, channel: str) -> None:
         log.warning("subgate prompt failed %s: %s", chat_id, e)
 
 
+async def _show_prompt(svc: Services, bot, chat_id: int, user, channel: str, after_greet: bool = False) -> None:
+    """구독 안내 카드만 띄움 (뮤트 안 함). after_greet=입장 인사 나간 뒤에."""
+    greeter = getattr(svc, "greeter", None)
+    busy = getattr(greeter, "busy", None)
+    if after_greet and busy is not None and busy(chat_id):
+        persist.spawn(_prompt_after_greet(svc, bot, chat_id, user, channel))   # 입장 인사 → 그 아래에 구독 안내
+        return
+    await _prompt(svc, bot, chat_id, user, channel)
+
+
 async def _block(svc: Services, bot, chat_id: int, user, channel: str, after_greet: bool = False) -> None:
     try:
         await bot.restrict_chat_member(chat_id, user.id, ChatPermissions.no_permissions())
@@ -143,12 +153,7 @@ async def _block(svc: Services, bot, chat_id: int, user, channel: str, after_gre
                             (chat_id, user.id, int(time.time())))   # 끄면 자동으로 풀어 주려고 기록
     except TelegramError as e:
         log.warning("subgate restrict failed %s/%s: %s", chat_id, user.id, e)
-    greeter = getattr(svc, "greeter", None)
-    busy = getattr(greeter, "busy", None)
-    if after_greet and busy is not None and busy(chat_id):
-        persist.spawn(_prompt_after_greet(svc, bot, chat_id, user, channel))   # 입장 인사 → 그 아래에 구독 안내
-        return
-    await _prompt(svc, bot, chat_id, user, channel)
+    await _show_prompt(svc, bot, chat_id, user, channel, after_greet=after_greet)
 
 
 async def _prompt_after_greet(svc: Services, bot, chat_id: int, user, channel: str) -> None:
@@ -177,8 +182,10 @@ async def on_join(svc: Services, bot, chat_id: int, user, s: dict) -> None:
     if got is False:
         if s.get("subgate_on_join", True):
             await _block(svc, bot, chat_id, user, s["subgate_channel"], after_greet=True)
-        else:   # 입장 땐 안 막음 → 첫 글에서 gate 가 지우고 안내 (NASA '채팅 한번 치면 나오게')
-            await svc.db.log_mod(chat_id, None, user.id, "subgate_softjoin", "입장 땐 안 막음 (말하면 안내)")
+        else:   # 입장 땐 안 막고 안내 카드만 → 구독 안 하고 채팅하면 그때 gate 가 지우고 막음
+            # (NASA '채팅 한번 치면', 2026-12-12 오너 '뮤트 자동 X, 들어오자마자 구독 안내는 뜨게')
+            await svc.db.log_mod(chat_id, None, user.id, "subgate_softjoin", "입장 땐 안 막음, 구독 안내만")
+            await _show_prompt(svc, bot, chat_id, user, s["subgate_channel"], after_greet=True)
     else:   # 입장 때 구독 여부도 기록 (막은 건 _block 이 'subgate' 로)
         await svc.db.log_mod(chat_id, None, user.id, "subgate_pass" if got else "subgate_unknown",
                              "입장 때 이미 구독" if got else "구독 여부 확인 못 함 (소담이 채널 관리자 아님?)")
