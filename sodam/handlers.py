@@ -26,7 +26,7 @@ from telegram.ext import (Application, CallbackQueryHandler, ChatJoinRequestHand
 from . import (accountage, addressee, anomaly, cards, casino, channel, cleanup, commands, diskguard, farewell, free, gametime, hooks, joinreq, memory, menu, namehist, news, persist, raid, reports, rules, security, semsearch, social,
                stats, subscription, vision)
 from .cas import ALLOW_KEY, blocks as cas_blocks
-from . import addguard, agent, aiqueue, apikeys, invitelock, subgate
+from . import addguard, agent, aiqueue, apikeys, invitelock, menurec, subgate
 from . import autoreply, cleanservice, disable, dmai, emojilab, joinpending, karma, leavelock, mediastore, medialog, modactions, notes, ownerlock, phishguard, report, translate
 from .panels import motionbanner
 from .panels import repost as _repost
@@ -49,6 +49,7 @@ disable.register_commands()     # .명령끄기 · .명령켜기 · .꺼진명�
 karma.register_commands()       # .평판 · .평판순위 (+1 추천)
 dmai.register_commands()        # .AI허용 · .AI허용해제 · .AI허용목록 (오너: 1:1 AI 허용 명단)
 invitelock.register_commands()  # .초대차단 · .초대차단해제 · .초대차단목록 (오너: 봇 초대 차단·체험농사 방지)
+menurec.register_commands()     # .점메추 · .저메추 · .야메추 · .뭐먹지 (메뉴 추천)
 from .panels import sportsdm as _sportsdm  # noqa: E402
 _sportsdm.register_commands()   # .맞히기 · .맞히기순위 · .분석
 from .panels import lottery as _lottery  # noqa: E402
