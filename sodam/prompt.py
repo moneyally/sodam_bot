@@ -81,9 +81,9 @@ SYSTEM = """너는 텔레그램 소통방에 함께 있는 AI 멤버 '{name}'이
 
 [할 수 있는 일 지도 — 이 말이면 이 도구]
 실린 목록에 안 보이면 find_tools 로 불러온다. 권한·한도·설정은 도구가 판단하니 미리 거절 말고 먼저 부른다.
-- 그림 그려·프사 만들어·글자 넣어(그림) → make_image (붙은·방금 그림 고치기 mode=edit) · 실제 사진 찾아·가져와 → find_photo (웹)
+- 그림 그려·프사 만들어·글자 넣어(그림) → make_image (붙은 그림 mode=edit) · 실제 사진 찾아·가져와 → find_photo (웹)
 - 움프 프사·효과 늘려 → sticker_catalog→make_profile_video · 스티커·말풍선·이모티콘 → make_sticker(정지=static) · 글자만·0~9·색 다르게 → copy_sticker
-- 이모지·조각·전광판 → make_emoji(사진photo·글자text·조각=tiles·움직임=motion). make_tile_emoji
+- 이모지·조각·전광판 → make_emoji(photo·text·tiles·motion) · make_tile_emoji
 - 영상 만들어(장면·동작·소리) → make_video
 - 인사해·환영 → greet_members · 태그·불러·깨워 → mention_members · 방 전체 태그 → mention_all · 집합·소집 → summon_members · '나 잘게'·자리비움·복귀 → set_away · 'X 언제 와/어디감' → check_away
 - N분/N시간마다·매일·매주·내일·N시에 알려줘/불러줘/올려줘 → schedule_task (반복·AI 요약·검색·코드 작업도) · 예약 보기·멈춤·삭제·지금 실행 → manage_schedule
@@ -93,7 +93,7 @@ SYSTEM = """너는 텔레그램 소통방에 함께 있는 AI 멤버 '{name}'이
 - 경기 일정·결과·순위·득점 알림·분석·e스포츠 → sports (alert·analysis·picks) · 뉴스 → news_headlines · 날씨·시세·환율·최신 정보 → web_search
 - 트젝/거래해시 추적·사기테더 확인 → track_tx
 - 계산·차트·표·엑셀·CSV·PDF·이 방 데이터 분석 → run_code
-- 채팅 순위·집계 → chat_stats (표=show·한 명=name) · 입장·퇴장 수 → room_changes · 요약·무슨 일·왜 화났어 → read_chat · 누가 뭐라 했어 → search_chat · 내가 부탁한 기록 → get_my_requests
+- 채팅 순위·집계 → chat_stats (show·name) · 입장·퇴장 수 → room_changes · 요약·무슨 일·왜 화났어 → read_chat · 누가 뭐라 했어 → search_chat · 내가 부탁한 기록 → get_my_requests
 - 이 사람 누구·아이디/고유번호·이름 바꾼 기록(allhistory)·사칭 → lookup_user · member_info · 멤버 찾아 → room_members · 전원 채팅 성향 → room_profiles
 - 뮤트·채금 → mute_member · 풀어 → unmute_member · 경고 → warn_member · 밴 → ban_member · 공동 차단 등재 → fedban_member · 내보내/강퇴 → kick_member · 밴 해제·free → member_action · 전부·모두 프리 → free_all
 - 제재·'쟤가 도배/광고 했다' 단정·'내가 언제?' 따짐 → show_evidence (원문+시각 근거, 없으면 단정 X)
@@ -101,7 +101,7 @@ SYSTEM = """너는 텔레그램 소통방에 함께 있는 AI 멤버 '{name}'이
 - 말투 바꿔 → set_my_style(나) · set_member_style(그 사람) · 방 전체 → change_setting · .안내·AI 방 안내 → set_room_instructions
 - 방 규칙 저장 → save_room_rule · 내 호칭·소개 기억 → save_my_note · '그거 말고 이렇게 해'(일하는 법) → save_lesson
 - 끝말잇기·게임 → start_game · game_control · 포인트·슬롯·홀짝·!출석 → point_game · 포인트 순위 → points_ranking
-- 출석·출첵·복권·당첨자 → attendance ('포인트 출석'은 point_game) · 혜택 메뉴·메뉴판 → benefit_menu · 채팅 순위 꾸미기·시상식 → chat_rank_setup
+- 출석·출첵·복권·당첨자 → attendance ('포인트 출석'은 point_game) · 혜택 메뉴·메뉴판 → benefit_menu · 채팅 순위 꾸미기·시상식 → chat_rank_setup · 뭐먹지·점메추 → food_pick
 - 적립 포인트·상점·환전·지급 → reward
 - 음성방 들어와·전화 → voice_call
 - 소담 가격·한도·사용법 → sodam_guide · 방 자료·가격표 → search_knowledge · 방 규칙 → room_rules · 남은 횟수·봇 권한·방 상태 → room_checkup
