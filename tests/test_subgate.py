@@ -214,17 +214,17 @@ async def clear_channel_button_removes_channel_and_releases_blocked():
 @test
 async def soft_join_does_not_block_but_first_chat_does():
     # 2026-11-28 뉴월드(NASA): 입장 즉시 막으면 애들이 '채팅 안 쳐진다'며 떠남
-    # → subgate_on_join=False 면 입장 땐 안 막고, 채팅 한 번 치면 그때 지우고 안내+막기.
+    # → subgate_on_join=False 면 입장 땐 안 막음. 2026-12-12 오너: 대신 입장하자마자 구독 안내 카드는 뜨게.
+    #    구독 안 하고 채팅하면 그때 지우고 막기.
     SUBS["@wh_channel"] = set()
     r = await room(subgate_on_join=False)
     await r.join(NEW)
     await join(r, NEW)                                         # 입장 이벤트
-    assert not any(c[0] == "restrict" and c[2] == NEW.id for c in r.bot.calls), "입장 땐 안 막음"
-    assert not any("채널 구독" in c[2] for c in r.bot.named("send_message")), "입장 땐 안내도 안 뜸"
+    assert not any(c[0] == "restrict" and c[2] == NEW.id for c in r.bot.calls), "입장 땐 안 막음 (뮤트 X)"
+    assert any("채널 구독" in c[2] for c in r.bot.named("send_message")), "입장 땐 안내 카드는 뜸"
     assert await r.db._one("SELECT 1 AS x FROM mod_log WHERE target_id=? AND action='subgate_softjoin'", (NEW.id,))
-    await r.say(NEW, "안녕하세요")                              # 채팅 한 번 → 그때 막힘 + 안내
+    await r.say(NEW, "안녕하세요")                              # 채팅 한 번 → 그때 막힘
     assert any(c[0] == "restrict" and c[2] == NEW.id and not c[3].can_send_messages for c in r.bot.calls), "채팅하면 막힘"
-    assert any("채널 구독" in c[2] for c in r.bot.named("send_message")), "채팅하면 안내 뜸"
 
 
 @test
