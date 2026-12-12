@@ -63,6 +63,10 @@ class FakeBot:
         self.calls.append(("send_message", chat_id, text, kw))
         return self._msg(chat_id, text=text)
 
+    async def leave_chat(self, chat_id):
+        self.calls.append(("leave_chat", chat_id))
+        return True
+
     async def _post(self, endpoint, data=None, **kw):
         # PTB 22.8 이 모르는 엔드포인트(sendRichMessage 등)는 raw _post 로 — 실봇은 결과 dict 를 돌려준다.
         # named(endpoint) 로 찾을 수 있게 엔드포인트를 c[0] 로 기록.
