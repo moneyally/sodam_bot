@@ -26,7 +26,7 @@ from telegram.ext import (Application, CallbackQueryHandler, ChatJoinRequestHand
 from . import (accountage, addressee, anomaly, cards, casino, channel, cleanup, commands, diskguard, farewell, free, gametime, hooks, joinreq, memory, menu, namehist, news, persist, raid, reports, rules, security, semsearch, social,
                stats, subscription, vision)
 from .cas import ALLOW_KEY, blocks as cas_blocks
-from . import addguard, agent, aiqueue, apikeys, subgate
+from . import addguard, agent, aiqueue, apikeys, invitelock, subgate
 from . import autoreply, cleanservice, disable, dmai, emojilab, joinpending, karma, leavelock, mediastore, medialog, modactions, notes, ownerlock, phishguard, report, translate
 from .panels import motionbanner
 from .panels import repost as _repost
@@ -48,6 +48,7 @@ notes.register_commands()       # .저장 명령 (#이름 노트)
 disable.register_commands()     # .명령끄기 · .명령켜기 · .꺼진명령
 karma.register_commands()       # .평판 · .평판순위 (+1 추천)
 dmai.register_commands()        # .AI허용 · .AI허용해제 · .AI허용목록 (오너: 1:1 AI 허용 명단)
+invitelock.register_commands()  # .초대차단 · .초대차단해제 · .초대차단목록 (오너: 봇 초대 차단·체험농사 방지)
 from .panels import sportsdm as _sportsdm  # noqa: E402
 _sportsdm.register_commands()   # .맞히기 · .맞히기순위 · .분석
 from .panels import lottery as _lottery  # noqa: E402
@@ -408,6 +409,11 @@ async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return
     svc, bot = _svc(context), context.bot
     chat, adder = cmu.chat, cmu.from_user
+    # 🔐 오너 초대 차단 (체험 농사 방지) — 체험 생기기 전에. 오너가 넣은 건 절대 안 막음.
+    if adder and adder.id not in await svc.perms.owners():
+        if reason := await invitelock.gate(svc.db, adder.id, chat.id):
+            await invitelock.kick_out(svc, bot, chat, adder, reason)
+            return
     await svc.db.ensure_chat(chat.id, chat.title)
     context.bot_data["chats"].add(chat.id)
     if svc.billing and svc.billing.enabled:
@@ -428,7 +434,8 @@ async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     await svc.mod.report(bot, f"[봇 초대] {esc(chat.title or '')} ({chat.id}) by "
                               f"{esc(user_name(adder)) if adder else '?'}"
                               f"{(' @' + esc(adder.username)) if adder and adder.username else ''}"
-                              f"({adder.id if adder else '?'})")
+                              f"({adder.id if adder else '?'})",
+                         kb=invitelock.offer_kb(chat.id, adder.id if adder else None))  # 🚫 원클릭 차단 (체험농사)
 
 
 _NEEDED_RIGHTS = (("can_delete_messages", "메시지 삭제"), ("can_restrict_members", "사용자 차단"))
