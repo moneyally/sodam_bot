@@ -23,7 +23,7 @@ from datetime import datetime
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters
 from telegram.error import BadRequest, TelegramError
 
-from . import mediastore, ratelimit
+from . import mediastore, ratelimit, util
 from .announce import extract_media
 from .db import register_schema
 from .settings import register_setting
@@ -284,10 +284,7 @@ async def _send_rich(bot, chat_id: int, rich: dict, rp, markup):
     blocks = (rich or {}).get("blocks")
     if not blocks:
         return None
-    rm = {"blocks": blocks}
-    if rich.get("is_rtl"):
-        rm["is_rtl"] = True
-    data = {"chat_id": chat_id, "rich_message": rm}
+    data = {"chat_id": chat_id, "rich_message": util.rich_input(rich)}   # 받은 모양 → 보낼 모양 (사진 칸 등)
     if rp is not None:
         data["reply_parameters"] = rp.to_dict()
     if markup is not None:

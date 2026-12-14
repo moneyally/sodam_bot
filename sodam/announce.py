@@ -32,7 +32,7 @@ from .settings import parse_hhmm, register_setting
 # 남아 다음 틱에 → 위상이 자동으로 벌어진다(de-phase). (2026-11-03 뉴월드: 18개가 150분마다 우르르)
 register_setting("announce_gap_sec", 120, "예약공지 한 방 최소 간격(초)", range_=(0, 1800),
                  render_fn=lambda v: "제한 없음" if not v else (f"{int(v) // 60}분" if int(v) % 60 == 0 else f"{int(v)}초"))
-from .util import banner_spacer, esc, html_plain, rich_html, rich_of
+from .util import banner_spacer, esc, html_plain, rich_html, rich_input, rich_of
 
 if TYPE_CHECKING:
     from .services import Services
@@ -525,10 +525,7 @@ async def send_rich_message(bot: Bot, chat_id: int, rich: dict, *, reply_markup=
     blocks = (rich or {}).get("blocks")
     if not blocks:
         raise BadRequest("리치 메시지에 blocks 가 없어요")
-    rm = {"blocks": blocks}
-    if rich.get("is_rtl"):
-        rm["is_rtl"] = True
-    data = {"chat_id": chat_id, "rich_message": rm}
+    data = {"chat_id": chat_id, "rich_message": rich_input(rich)}   # 받은 모양 → 보낼 모양 (사진 칸 등)
     if reply_markup is not None:
         data["reply_markup"] = json.loads(reply_markup.to_json())
     return await bot._post("sendRichMessage", data)
