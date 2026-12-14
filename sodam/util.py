@@ -38,6 +38,55 @@ def rich_of(msg) -> dict | None:
     return dict(rm) if (isinstance(rm, Mapping) and rm.get("blocks")) else None
 
 
+_RICH_MEDIA = ("photo", "video", "animation", "audio", "document", "voice_note")
+
+
+def _media_file_id(v):
+    """받은 미디어 칸 → file_id. 사진은 크기별 PhotoSize 목록(가장 큰 것), 나머지는 객체 하나."""
+    if isinstance(v, (list, tuple)):
+        sizes = [x for x in v if isinstance(x, Mapping) and x.get("file_id")]
+        if not sizes:
+            return None
+        best = max(sizes, key=lambda x: (x.get("width", 0) * x.get("height", 0), x.get("file_size", 0)))
+        return best["file_id"]
+    if isinstance(v, Mapping):
+        return v.get("file_id")
+    return None
+
+
+def _rich_block_input(node):
+    if isinstance(node, (list, tuple)):
+        return [_rich_block_input(x) for x in node]
+    if not isinstance(node, Mapping):
+        return node
+    out = {k: _rich_block_input(v) for k, v in node.items()}
+    t = out.get("type")
+    if t in _RICH_MEDIA and t in node:
+        v = node[t]
+        if not (isinstance(v, Mapping) and "media" in v):          # 이미 보내는 모양이면 그대로
+            fid = _media_file_id(v)
+            if fid:
+                media = {"type": t, "media": fid}
+                if out.pop("has_spoiler", None) and t in ("photo", "video", "animation"):
+                    media["has_spoiler"] = True
+                out[t] = media
+    elif t == "list_item":
+        out.pop("label", None)                                     # 받을 때만 있는 칸
+    return out
+
+
+def rich_input(rich: dict) -> dict:
+    """받은 리치 메시지(RichMessage) → 보낼 모양(InputRichMessage).
+    받을 땐 사진 칸이 크기별 PhotoSize 목록·영상은 Video 객체인데, 보낼 땐 InputMediaPhoto 처럼
+    {"type":"photo","media":file_id} 여야 한다 (아니면 'field "photo" must be of type object' 거절,
+    2026-12-14 꼬꼬의 소통방 예약공지 미리보기 실측). 목록 항목의 label 도 받을 때만 있는 칸이라 뺀다.
+    표·글 블록은 양쪽 모양이 같아 그대로 — 이미 보내는 모양인 블록(table_blocks 등)도 그대로 통과."""
+    out = {"blocks": _rich_block_input((rich or {}).get("blocks") or [])}
+    if (rich or {}).get("is_rtl"):
+        out["is_rtl"] = True
+    return out
+
+
 def table_blocks(rows, *, header: bool = True) -> dict:
     """사람이 읽는 2차원 표(rows) → 네이티브 리치 메시지(sendRichMessage) 입력 blocks.
     받은 표를 되쏘는 게 아니라 **처음부터 조립** — announce.send_rich_message 로 보냄 (왕복 실측된 셀 구조 그대로).
