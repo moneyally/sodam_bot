@@ -309,7 +309,24 @@ async def sched_no(c: PanelCtx, spec) -> Screen:
 
 # ── 방 잠금 · 청소 · 공지 ───────────────────────────────────
 ROOM_OPS = {"lock": ("🔒 방 잠그기 (관리자만 채팅)", "restrict"), "unlock": ("🔓 방 잠금 풀기", "restrict"),
-            "purge": ("🧹 최근 메시지 지우기", "delete"), "notice": ("📢 공지 올리고 고정", None)}
+            "purge": ("🧹 최근 메시지 지우기", "delete"), "notice": ("📢 공지 올리고 고정", None),
+            "delete": ("🗑 답장한 글 지우기", "delete")}
+
+
+async def _delete_reply(ctx: tools.ToolCtx) -> str:
+    """관리자가 글에 답장하며 '이거 지워/내려줘' → 그 글 하나를 바로 지움 ('.삭제' 와 같음, 확인 카드 없음 — 답장으로 콕 집었음).
+    2026-12-15 #27187 꼬꼬방 '브라더벳 제휴내려줘'(제휴 글에 답장) → 도구가 없어 '그 기능이 없어 못 지웠어요'."""
+    msg = getattr(ctx, "request_msg", None)
+    target = msg.reply_to_message if msg is not None else None
+    if target is None:
+        return "지울 글에 답장하면서 다시 말해 달라고 짧게 안내 (또는 '.삭제' 를 그 글에 답장)."
+    try:
+        await ctx.bot.delete_message(ctx.chat_id, target.message_id)
+    except TelegramError as e:
+        return f"못 지움: {e.message} (48시간 지난 글이거나 소담에게 '메시지 삭제' 권한이 없음). 그대로 짧게 안내."
+    tu = target.from_user
+    await ctx.svc.db.log_mod(ctx.chat_id, ctx.caller.id, tu.id if tu and not tu.is_bot else None, "del", "AI 요청")
+    return "답장한 글을 지웠음. '지웠어요' 정도로 짧게."
 
 
 async def t_room_control(ctx: tools.ToolCtx, a: dict) -> str:
@@ -320,6 +337,8 @@ async def t_room_control(ctx: tools.ToolCtx, a: dict) -> str:
     if right and not await may(ctx.svc.perms, ctx.bot, ctx.chat_id, ctx.caller.id, right):
         return ("요청한 관리자에게 텔레그램 '" + ("메시지 삭제" if right == "delete" else "사용자 차단") +
                 "' 권한이 없어서 못 함. 그렇게 짧게 안내할 것.")
+    if op == "delete":
+        return await _delete_reply(ctx)
     spec: dict = {"op": op}
     body = ""
     if op == "purge":
@@ -494,7 +513,9 @@ TOOLS = [
     tools.Tool("room_control", "[관리자] 방 전체 조치 (확인 버튼): lock=방 잠그기 **= 전원/전체 뮤트** (관리자 빼고 "
                "모두 채팅 금지 — '전체 뮤트'·'전원 뮤트'·'다 입막아'·'채팅하는 사람 전부 뮤트'·'다 조용히 시켜'가 전부 lock) · "
                "unlock=잠금 풀기('전체 뮤트 해제'·'다시 풀어') · "
-               f"purge=최근 메시지 count개 지우기(1~{PURGE_MAX}) · notice=공지 글 올리고 고정(text). 한 명만 뮤트는 멤버 도구(mute_member).",
+               f"purge=최근 메시지 count개 지우기(1~{PURGE_MAX}) · notice=공지 글 올리고 고정(text) · "
+               "delete=요청이 답장한 글 하나 바로 지우기 ('이거 지워·이 글 내려줘·제휴 내려줘'를 글에 답장하며 말할 때, 확인 버튼 없음). "
+               "한 명만 뮤트는 멤버 도구(mute_member).",
                {"action": {"type": "string", "enum": list(ROOM_OPS)},
                 "count": {"type": "integer", "description": f"purge: 1~{PURGE_MAX}"},
                 "text": {"type": "string", "description": "notice: 올릴 공지 글 그대로"}},

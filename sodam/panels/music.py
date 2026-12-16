@@ -197,9 +197,10 @@ async def _tg_audio(svc, bot, msg) -> tuple[str, str, int] | str | None:
 
 
 async def play(svc, bot, chat_id: int, user, role: Role, query: str, msg=None, mix: bool = False,
-               count: int | None = None, video: bool = False) -> str | None:
+               count: int | None = None, video: bool = False, batch: bool = False) -> str | None:
     """신청 접수. 방에 보일 거절 이유를 돌려주거나, 접수했으면 None ('찾는 중' 글은 여기서 올림).
-    video=True = 🎬 뮤비 (음챗에 480p 영상+소리, py-tgcalls 가 직접 재생 — 노래·통화와 한 음챗에서 배타)."""
+    video=True = 🎬 뮤비 (음챗에 480p 영상+소리, py-tgcalls 가 직접 재생 — 노래·통화와 한 음챗에서 배타).
+    batch=True = 한 메시지에 여러 곡('A 틀어 + B 틀어')의 두 번째부터 — 사람 간격(COOLDOWN) 검사 안 함 (곡 수는 fast_request 가 자름)."""
     why = await precheck(svc, chat_id, role)
     if why:
         return why
@@ -207,7 +208,7 @@ async def play(svc, bot, chat_id: int, user, role: Role, query: str, msg=None, m
     last = svc.__dict__.setdefault("_music_last", {})
     noted = svc.__dict__.setdefault("_music_cool_note", {})
     now = time.monotonic()
-    if now - last.get((chat_id, user.id), -1e9) < COOLDOWN:      # 연타 = 음원 검색만 늘어남 (서버 IP 막힘 위험)
+    if not batch and now - last.get((chat_id, user.id), -1e9) < COOLDOWN:   # 연타 = 음원 검색만 늘어남 (서버 IP 막힘 위험)
         # 거부는 조용히 — 방에 '4초에 한 번' 을 매번 도배하면 그게 더 지저분(2026-11-08 오너) → 🙈 반응만.
         if msg is not None:
             try:
@@ -378,6 +379,63 @@ async def c_play(ctx) -> None:
     why = await play(ctx.svc, ctx.bot, ctx.chat_id, ctx.user, ctx.role, ctx.argstr, ctx.msg)
     if why:
         await ctx.reply(why)
+
+
+# ── '소담아 ○○ 틀어' 바로 신청 (AI 안 거침) ─────────────────────
+# 2026-12-15 실측: 실수 보고 23건 중 15건이 '○○ 틀어' — AI 를 거치니 ① 큰 모델·추론으로 가면 25초 상한에 걸려 빈 답 ·
+# ② 'A 틀어 + B 틀어' 두 번째 곡이 4초 간격에 막혀 '추가로 신청할 수 없어' · ③ 작은 모델이 괜히 대화 검색 → 보안 규칙이
+# 신청을 막음 · ④ 답이 '«' 한 글자. 정작 실제 신청은 7일 611번 대기열에 잘 들어감 → '.노래 ○○' 와 똑같이 코드로 바로.
+# 애매한 말(다시·이거·뮤비·볼륨·에어컨 …)은 그대로 AI 로 (resume·video 등 판단 필요).
+FAST_MAX = 5                    # 한 메시지에 바로 신청하는 곡 수 (사람당 대기열 한도와 같음)
+_FAST_TAIL = re.compile(r"\s*(?:좀\s*)?틀어\s*(?:줘요|줘라|주라|주세요|줄래|봐라|줘|라|봐|도)?\s*[.!~ㅋㅎ♡♥❤🎵🎶\s]*$")
+_FAST_SPLIT = re.compile(r"\s*(?:\+|\n)\s*")
+_FAST_EXACT = frozenset(
+    "노래 음악 곡 다시 이거 그거 저거 요거 이노래 그노래 저노래 이곡 그곡 아까 아까꺼 아까거 아까그거 방금 방금꺼 다음 다음곡 다음노래 "
+    "계속 이어서 아무거나 아무노래 아무곡 노래좀 노래다시 다시노래 노래계속 처음부터 랜덤 랜덤으로 뮤비 뮤비로 영상 영상으로 "
+    "음악좀 신청곡 대기곡 대기열 남은곡 멈춘거 끊긴거".split())
+_FAST_HEAD = re.compile(r"^(?:이거|그거|저거|요거|아까|방금|다시\s|노래\s?다시|뮤비|뮤직\s?비디오|다음\s?곡)")
+_FAST_ANY = re.compile(r"(?i)뮤비|뮤직\s?비디오|영상으로|화면으로|볼륨|음량|소리\s*\d|에어컨|히터|보일러|난방|선풍기|"
+                       r"티비|\btv\b|넷플|영화|드라마|애니")
+
+
+def fast_songs(request: str) -> list[str] | None:
+    """'○○ 틀어(줘)' · '○○ 틀어 + △△ 틀어' 면 곡 목록, 아니면 None (AI 가 판단).
+    '+'·줄바꿈으로 나눈 조각 중 마지막은 꼭 '틀어'로 끝나야 하고, 앞 조각은 제목만 써도 됨 ('A + B 틀어')."""
+    text = (request or "").strip()
+    if not text or "?" in text or "？" in text or len(text) > 300:
+        return None
+    parts = [p for p in _FAST_SPLIT.split(text) if p.strip()]
+    if not parts or len(parts) > FAST_MAX or not _FAST_TAIL.search(parts[-1]):
+        return None
+    out = []
+    for p in parts:
+        q = _FAST_TAIL.sub("", p).strip()
+        k = re.sub(r"\s+", "", q)
+        if not 1 <= len(q) <= 80 or k in _FAST_EXACT or _FAST_HEAD.search(q) or _FAST_ANY.search(q):
+            return None
+        out.append(q)
+    return out
+
+
+async def fast_request(svc, bot, msg: Message, role: Role, request: str) -> bool:
+    """그룹방에서 '소담아 ○○ 틀어' 를 AI 없이 바로 신청. 처리했으면 True (AI 안 부름)."""
+    if msg.chat_id > 0:
+        return False
+    songs = fast_songs(request)
+    if not songs:
+        return False
+    if not (await svc.db.get_settings(msg.chat_id)).get("music_enabled", True):
+        return False                                    # 뮤직봇 끈 방 — '○○ 틀어'가 다른 뜻일 수 있음 → AI
+    log.info("노래 바로 신청 방=%s 사람=%s 곡=%s", msg.chat_id, msg.from_user.id, songs)
+    for i, q in enumerate(songs):
+        why = await play(svc, bot, msg.chat_id, msg.from_user, role, q, msg, batch=i > 0)
+        if why:
+            try:
+                await msg.reply_text(why, parse_mode="HTML")
+            except TelegramError:
+                pass
+            break                                       # 꺼짐·도우미 없음·간격 — 나머지 곡도 같은 이유
+    return True
 
 
 async def c_video(ctx) -> None:
@@ -649,8 +707,12 @@ async def t_music(ctx: tools.ToolCtx, a: dict) -> str:
     if action == "play":
         cnt = a.get("count")
         cnt = int(cnt) if str(cnt or "").isdecimal() else None   # 분위기·장르 신청에서 '몇 곡' (최대 15 은 뒤에서 자름)
+        n = ctx.__dict__.get("_music_plays", 0)          # 한 답변에서 여러 곡 ('A 틀어 + B 틀어') → 둘째부터 간격 검사 안 함
+        if n >= FAST_MAX:
+            return f"한 번에 {FAST_MAX}곡까지만 신청함 — 나머지는 다음에 신청하라고 짧게 안내."
+        ctx.__dict__["_music_plays"] = n + 1
         why = await play(ctx.svc, ctx.bot, ctx.chat_id, ctx.caller, ctx.role, str(a.get("query") or ""),
-                         getattr(ctx, "request_msg", None), mix=bool(a.get("mix")), count=cnt)
+                         getattr(ctx, "request_msg", None), mix=bool(a.get("mix")), count=cnt, batch=n > 0)
         if why:
             await ctx.bot.send_message(ctx.chat_id, why, parse_mode="HTML")
             ctx.quiet = True
