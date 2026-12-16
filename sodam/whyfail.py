@@ -18,7 +18,8 @@ PROMISE_RE = (r"(\d{1,2}\s?(시|분)|내일|아침|저녁|밤|이따|나중에|�
               r"(불러|알려|깨워|보내|챙겨)\s?(드릴게|드리겠|줄게|줄께|드릴께)")
 PROMISE = re.compile(PROMISE_RE)
 # 도구를 하나도 안 불렀는데/실제 쓰기 없이 '했어요' (agent 의 보내기 전 검사도 이걸 씀)
-CLAIM = re.compile(r"(뮤트|밴|경고|차단|내보냈|예약|등록|저장|삭제|지웠|켰|껐|바꿨|보냈|걸어|걸었|알림|태그|추가|해제|올렸)[^\n.?!]{0,6}"
+# 가운데에 '못·않·안 '이 끼면 했다는 말이 아님 (2026-12-15 #27187 '삭제하지 못했습니다' 를 '했다'로 셌음)
+CLAIM = re.compile(r"(뮤트|밴|경고|차단|내보냈|예약|등록|저장|삭제|지웠|켰|껐|바꿨|보냈|걸어|걸었|알림|태그|추가|해제|올렸)(?:(?!못|않|안\s)[^\n.?!]){0,6}"
                    r"(했어|했습니다|완료|처리했|해\s?드렸|뒀어|놨어|뒀습니다|됐어요|되었습니다)"
                    # 멈춤 주장 (2026-10-03 일루왕: 전체 태그 중 멤버 '소담아 멈춰' → 도구 없이 '멈췄습니다' 두 번, 실제론 256명 끝까지)
                    r"|멈췄|멈춘\s?거|중지했|중단했|그만뒀"
@@ -64,7 +65,11 @@ REDO_SEC = 600
 COMPLAINT_SEC = 180
 # 한 번 잘 된 뒤 또 부탁하는 게 자연스러운 일 (게임 한 판 더·그림 하나 더) → '다시 요청'을 실패로 안 셈
 AGAIN_OK = frozenset({"start_game", "point_game", "make_image", "make_sticker", "make_profile_video", "make_video",
-                      "mention_members", "greet_members", "sports", "news_headlines", "web_search"})
+                      "mention_members", "greet_members", "sports", "news_headlines", "web_search", "music"})
+# '○○ 틀어' = 새 노래 신청. 노래방처럼 연달아 신청하는 게 정상이라 '다시 요청'·'불만'으로 안 셈
+# (2026-12-15 보고 23건 중 15건이 이것 — '나를 사랑했다는 네 거짓말 틀어' 는 곡 제목 속 '거짓말' 을 불만으로 셌음)
+_MUSIC_GRUMBLE = re.compile(r"왜\s?안|안\s?틀|안\s?나와|못\s?틀")   # '왜 안 틀어' 는 신청이 아니라 불만
+MUSIC_ASK = re.compile(r"틀어\s*(?:줘요|줘라|주라|주세요|줄래|봐라|줘|라|봐|도)?\s*[.!~ㅋㅎ]*\s*$")
 # '다른 걸로·하나 더·또 추천' = 앞 답이 괜찮아서 다음 걸 달라는 말 (메뉴 추천 '다른걸로'×3 → '굿', 실제 #2655) → 재요청 실수 아님
 NEXT_ONE = re.compile(r"^\s*(소담아?\s*)?(다른\s?(걸로|거|것|거로|메뉴|곡|노래)|딴\s?거|하나\s?더|또\s?(추천|해|줘|하나)|다음\s?(거|꺼|곡))")
 COMPLAINT = re.compile(r"안\s?되(네|잖|냐|는데|노)|안\s?돼|안됨|틀렸|거짓말|아니\s?라고|왜\s?안|못\s?하(네|냐)|멍청|바보야|뭐\s?하냐|"
@@ -153,12 +158,15 @@ def analyze(row, later_runs: list | None = None, replies: list | None = None) ->
     did_ok = any(s.get("tool") in AGAIN_OK and s.get("gate", "ok") == "ok" for s in st)
     carded = any(s.get("gate") == "card" for s in st)   # 확인 카드·버튼을 올린 일 = 누른 뒤 다시 말하는 게 정상 흐름
     for nxt in ([] if did_ok or carded or NEXT_ONE.search(trig) or trig.startswith("(이름만") else later_runs or []):
+        if MUSIC_ASK.search(trig) and MUSIC_ASK.search(nxt["trigger"] or "") and \
+                MUSIC_ASK.sub("", trig).strip() != MUSIC_ASK.sub("", nxt["trigger"] or "").strip():
+            continue                              # 다른 곡 신청 = 다시 요청 아님
         if 0 < nxt["ts"] - row["ts"] <= REDO_SEC and similar(trig, nxt["trigger"] or "") >= 0.5:
             out.append(Finding("redo", f"같은 사람이 {max(1, (nxt['ts'] - row['ts']) // 60)}분 뒤 비슷한 요청을 다시 함 "
                                        f"(#{nxt['id']}) — 첫 답이 해결 못 한 것"))
             break
     for text in replies or []:
-        if COMPLAINT.search(text or ""):
+        if COMPLAINT.search(text or "") and not (MUSIC_ASK.search(text or "") and not _MUSIC_GRUMBLE.search(text or "")):
             out.append(Finding("complaint", f"답 뒤 불만: '{(text or '')[:40]}'"))
             break
     return out
