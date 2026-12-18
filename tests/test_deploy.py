@@ -175,6 +175,9 @@ def scripts_parse_and_units_sane():
     for need in ("ExecStart=/opt/sodam/.venv/bin/python -m sodam.voice.worker", "Restart=always", "User=sodam",
                  "ReadWritePaths=/opt/sodam/data", "AF_NETLINK"):
         assert need in v, f"sodam-voice.service: {need} 없음"
+    # 🌐 WARP IP 교체(deploy/warp_rotate.sh)는 음성 담당이 WARP 폴더에 새 계정을 써야 함 — 빠지면 'register_failed' 만 (2026-12-18)
+    rw = next(line for line in v.splitlines() if line.startswith("ReadWritePaths="))
+    assert "-/opt/sodam-warp" in rw.split() and "-/opt/sodam-warp2" in rw.split(), rw
     assert not any("#" in line.split("=", 1)[1] for line in v.splitlines() if "=" in line and not line.startswith("#")), \
         "systemd 값 줄 끝 주석은 값이 돼 버림"
     up = (DEPLOY / "update.sh").read_text()
