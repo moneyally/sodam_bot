@@ -82,6 +82,40 @@ async def command_replies_without_ai():
     assert msg2.replies and "🧮" in msg2.replies[0]
 
 
+@test
+def fast_expr_only_takes_real_math():
+    f = calc.fast_expr
+    assert f("123*456") == "123*456" and f("1억*12% 얼마야") == "1억*12%" and f("1+1은?") == "1+1"
+    assert f("10/3 계산해줘") == "10/3" and f("계산 x^2-5x+6=0") == "x^2-5x+6=0"
+    for t in ("오늘 뭐먹지", "3명 왔어?", "2-3시에 보자", "2026-12-19", "010-1234-5678", "100만원", "ㅋㅋ"):
+        assert f(t) is None, t
+
+
+@test
+async def calling_with_a_bare_expression_answers_without_ai():
+    from fake_llm import Room
+    r = await Room().open()
+    m = await r.say(fake_user(5, "멤버"), "소담아 1억*12% 얼마야")
+    assert not r.llm.calls, "AI 를 안 불러야 함"
+    assert m.replies and "12,000,000" in m.replies[0], m.replies
+
+
+@test
+async def ai_tool_posts_result_and_ends_the_run():
+    from sodam import agent, tools
+    assert "calculate" in tools.CORE_TOOLS and "calculate" in tools.READ_ONLY and "calculate" in agent.TERMINAL
+    db = await make_db()
+    svc = await make_svc(db)
+    bot = FakeBot()
+    req = FakeMsg(-100, fake_user(5, "멤버"), "소담아 1억 빌려서 연 5%면 1년 이자 얼마야")
+    ctx = tools.ToolCtx(svc, bot, -100, fake_user(5, "멤버"), Role.MEMBER, {})
+    ctx.request_msg = req
+    out = await calc.t_calculate(ctx, {"expr": "1억*5%", "label": "1년 이자"})
+    assert ctx.quiet and "5,000,000" in out and req.replies and "5,000,000" in req.replies[0], (out, req.replies)
+    ctx2 = tools.ToolCtx(svc, bot, -100, fake_user(5, "멤버"), Role.MEMBER, {})
+    assert "계산 못 함" in await calc.t_calculate(ctx2, {"expr": "__import__"}) and not ctx2.quiet
+
+
 if __name__ == "__main__":
     import asyncio
     asyncio.run(run_all())
