@@ -476,6 +476,17 @@ async def _run_agent(ctx: ToolCtx, *, style_key: str, notes: dict, history: list
         await agentlog.finish(ctx.svc.db, run, token, status)   # 기록 실패는 안에서 삼킴
 
 
+AVOID_N = 6          # 말싸움 때 '다시 쓰지 말 것'으로 보여 줄 이 방 최근 소담 답 수
+AVOID_SEC = 1800     # 그중 30분 안 것만
+
+
+async def recent_answers(db, chat_id: int, n: int = AVOID_N) -> list[str]:
+    """이 방에서 소담이 최근 30분 안에 한 답 (최신 먼저, 짧게). 말싸움 반복 막기용 — 누구에게 한 답이든 (구경꾼도 반복을 봄)."""
+    rows = await db._all("SELECT answer FROM ai_turns WHERE chat_id=? AND ts>=? AND answer<>'' ORDER BY id DESC LIMIT ?",
+                         (chat_id, int(time.time()) - AVOID_SEC, n))
+    return [" ".join((r["answer"] or "").split())[:90] for r in rows]
+
+
 async def _run(ctx: ToolCtx, run: agentlog.Run, *, style_key: str, notes: dict, history: list,
                reply_to: str | None, request: str, mode: str, extras: dict | None,
                hints: list[str] | None, images: list[dict] | None, steer: Steer | None = None) -> str:
@@ -500,6 +511,12 @@ async def _run(ctx: ToolCtx, run: agentlog.Run, *, style_key: str, notes: dict, 
     elif ctx.settings.get("ai_comeback") == "mirror":   # 방 설정: 욕하면 똑같이 욕으로 (세 번째 system — 앞 두 개 캐시 그대로)
         instructions = (instructions + "\n\n" + COMEBACK_MIRROR).strip()
         comeback = bool(INSULT_RE.search(request or ""))   # 이번 말이 욕이면 요청 끝에도 한 줄 (system 만으론 순화됨)
+    avoid: list[str] = []
+    if savage_hit or comeback:   # 말싸움 반복 막기 — 이 방 최근 소담 답을 '다시 쓰지 말 것'으로 (2026-12-19 일루왕: 6번 연속 '~까지 털어야 드립 나오냐')
+        try:
+            avoid = await recent_answers(svc.db, ctx.chat_id)
+        except Exception:
+            log.debug("recent answers failed")
     spicy = False
     if ctx.settings.get("ai_spicy"):                   # 방 설정: 19금 드립 받아치기 (기본 꺼짐)
         instructions = (instructions + "\n\n" + SPICY_BANTER).strip()
@@ -513,7 +530,7 @@ async def _run(ctx: ToolCtx, run: agentlog.Run, *, style_key: str, notes: dict, 
         bot_name=svc.cfg.bot_name, bot_id=ctx.bot.id, style_key=style_key, tz=svc.cfg.tz,
         caller=ctx.caller, role_label=role_label, notes=notes, history=history,
         reply_to=reply_to, request=request, mode=mode, hints=hints, images=images, in_dm=ctx.chat_id > 0,
-        instructions=instructions, lessons=room_lessons, comeback=comeback, spicy=spicy, savage=savage_hit,
+        instructions=instructions, lessons=room_lessons, comeback=comeback, spicy=spicy, savage=savage_hit, avoid=avoid,
         reply_lang=ctx.settings.get("ai_reply_lang", "auto"), **extras)
     # 모델에 싣는 목록 = 역할·대화 종류로만 (방 설정과 무관 → 방마다 같아 캐시 유지), 부를 수 있는 건 방 설정까지 본 것만
     shown = offered(ctx.role, ctx.chat_id > 0)

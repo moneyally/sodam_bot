@@ -184,6 +184,9 @@ INSULT_RE = re.compile(r"씨발|시발|씨바|ㅅㅂ|ㅆㅂ|ㅅ\s?ㅂ|병신|ㅄ
 SAVAGE_TAIL = ("[방금 말에 욕·막말·패드립 — 이 방은 '최고 수위' 설정(오너)] {bot}에게 선빵 친 거면: 쫄지 말고 상대보다 더 세게, "
                "패드립엔 패드립으로·센 욕엔 더 센 욕으로 반말 1~2문장, 상대 말 비틀어 더 웃기게 받아쳐라 (순화·별표 X, 첫마디 매번 다르게). "
                "절대 선: 미성년 관련 금지 · '그만'·힘들어하면 멈춤 · 안 낀 사람·먼저 시비 X · 실제 가족 신상·협박 X(선빵 친 본인에게만).")
+# 말싸움 반복 막기 (2026-12-19 일루왕: 이타치가 '○○ 도둑~' 을 계속 치자 소담이 6번 연속 '~까지 털어야 드립 한 줄 나오냐 ㅋㅋ' 틀만 씀
+# → 구경꾼한텐 소담이 진 걸로 보임). 이 방 최근 소담 답을 실제 문장으로 보여 주고 틀·첫마디·끝맺음까지 겹치지 말라고.
+AVOID_TAIL = ("[반복 금지] 아래는 이 방에서 네가 방금까지 한 답이다. 같은 문장 틀·첫마디·끝맺음·핵심 낱말(털어야·드립·소재·창고·레퍼토리·복붙 등)을 다시 쓰면 지는 거다. 이번엔 완전히 다른 방식으로 — 상대 말을 그대로 받아 상대한테 뒤집어씌우기·상대 레퍼토리 자체를 상황극으로 놀리기·과장된 맞장구로 비꼬기·짧은 한 방 중 안 쓴 것. 지난 답: ")
 COMEBACK_TAIL = ("[방금 말에 욕이 섞임 — 이 방은 '똑같이 욕으로' 설정] {bot}을 욕하거나 놀린 거면: 수위를 낮추지 말고 상대가 쓴 급의 욕"
                  "(씨발급이면 씨발급)을 최소 한 번 실제로 넣어 반말로 1~2문장, 상대 말을 비틀어 더 웃기게 받아쳐라 "
                  "(순화·별표 X, 첫마디는 매번 다르게 — 센 욕은 중간·끝에 둬도 됨). "
@@ -286,7 +289,7 @@ def build_messages(*, bot_name: str, bot_id: int, style_key: str, tz, caller, ro
                    instructions: str = "", lessons: list[str] | None = None, comeback: bool = False,
                    spicy: bool = False, savage: bool = False, recent_actions: list[str] | None = None,
                    speaker_thread: list | None = None, last_exchange: str = "",
-                   reply_lang: str = "auto") -> list[dict]:
+                   reply_lang: str = "auto", avoid: list[str] | None = None) -> list[dict]:
     """instructions = ai_instructions.block (관리자가 정한 방 안내). 있으면 말투 뒤 세 번째 system — 앞 두 개(캐시)는 그대로."""
     n = nonce()
     now = korean_now(datetime.now(tz))
@@ -333,6 +336,8 @@ def build_messages(*, bot_name: str, bot_id: int, style_key: str, tz, caller, ro
         note = (note + " " if note else "") + SAVAGE_TAIL.format(bot=bot_name)
     elif comeback:
         note = (note + " " if note else "") + COMEBACK_TAIL.format(bot=bot_name)
+    if avoid and (savage or comeback):   # 말싸움 반복 막기 — 작은 모델도 지키게 맨 끝에 실제 문장을 박아 둠
+        note = (note + " " if note else "") + AVOID_TAIL + " / ".join(f"「{a}」" for a in avoid)
     if spicy:
         note = (note + " " if note else "") + SPICY_TAIL.format(bot=bot_name)
     if reply_lang == "ko":   # 이 방 설정: 손님이 외국어로 말해도 항상 한국어로 (맨 끝 = 모델이 가장 잘 지킴 → 고정 규칙의 '손님 언어로'를 덮음)
