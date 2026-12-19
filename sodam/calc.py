@@ -15,6 +15,8 @@ import operator
 import re
 from decimal import Decimal
 
+import logging
+
 from .permissions import Role
 from .util import esc
 
@@ -24,6 +26,7 @@ MAX_POW = 10_000       # 지수 상한 (2^100000 같은 건 숫자만 수십만 
 MAX_FACT = 1_000       # 팩토리얼 상한
 MAX_DIGITS = 400       # 결과 글자 수 상한 (넘으면 과학 표기)
 
+log = logging.getLogger(__name__)
 UNITS = {"천": 10**3, "만": 10**4, "억": 10**8, "조": 10**12}
 FUNCS = {"sin", "cos", "tan", "asin", "acos", "atan", "log", "ln", "sqrt", "exp", "abs", "pi", "e", "oo"}
 _OK_CHARS = re.compile(r"^[0-9a-zA-Z+\-*/^().,=;!%<>\s]*$")
@@ -263,6 +266,90 @@ async def solve(text: str) -> str:
         return await asyncio.wait_for(asyncio.to_thread(solve_text, text), TIMEOUT)
     except asyncio.TimeoutError:
         raise CalcError(f"계산이 너무 복잡해요 ({TIMEOUT:g}초 넘음).")
+
+
+# ── '소담아 123*456' 바로 답 (AI 안 거침) ──────────────────
+_ASK_TAIL = re.compile(r"\s*(?:은|는|이|가)?\s*(?:얼마(?:야|에요|예요|임|냐|지)?|몇이야|뭐야|계산(?:해줘|해|좀)?|해줘|=)?\s*[?？!.~ㅋㅎ]*\s*$")
+_NOT_MATH = re.compile(r"^\d+(?:-\d+){2,}$")   # 날짜·전화번호 (2026-12-19 · 010-1234-5678) 는 뺄셈 아님
+_ASK_HEAD = re.compile(r"^\s*(?:계산(?:해줘|해|좀)?|calc)\s*[:：]?\s*")
+
+
+def fast_expr(request: str) -> str | None:
+    """'123*456' · '1억*12% 얼마야' · '계산 x^2-5x+6=0' → 계산할 식, 아니면 None.
+    맨 식은 사칙연산이 될 때만(엉뚱한 말이 걸리지 않게), '계산'으로 시작하면 방정식·미분도."""
+    t = (request or "").strip()
+    if not t or len(t) > MAX_LEN:
+        return None
+    head = _ASK_HEAD.match(t)
+    body = _ASK_TAIL.sub("", t[head.end():] if head else t).strip()
+    if not body or not re.search(r"\d", body):
+        return None
+    if head:
+        return body
+    if not re.search(r"[+\-*/^×÷%]", body) or _NOT_MATH.match(body.replace(" ", "")):
+        return None
+    try:
+        arith(normalize(body))
+    except (ValueError, SyntaxError, CalcError, OverflowError, ZeroDivisionError):
+        return None
+    return body
+
+
+async def fast_request(svc, bot, msg, request: str) -> bool:
+    """그룹·1:1 에서 소담을 부르며 식만 던지면 코드가 바로 답. True 면 AI 안 부름."""
+    expr = fast_expr(request)
+    if expr is None:
+        return False
+    try:
+        out = await solve(expr)
+        text = f"🧮 <code>{esc(expr[:120])}</code>\n= <b>{esc(out)}</b>"
+    except CalcError as e:
+        text = f"🧮 {e}"
+    try:
+        await msg.reply_text(text, parse_mode="HTML")
+    except Exception as e:   # noqa: BLE001
+        log.warning("계산 즉답 못 보냄 %s: %s", msg.chat_id, e)
+    return True
+
+
+# ── AI 도구: 말로 한 계산 ('1억 빌려서 연 5%면 1년 이자 얼마야') ──────────
+async def t_calculate(ctx, a: dict) -> str:
+    """AI 가 식으로 바꿔 부름 → 결과를 방에 바로 올리고 끝 (agent.TERMINAL — 다시 AI 를 안 부름 = 비용 최소)."""
+    expr = str(a.get("expr") or "").strip()
+    try:
+        out = await solve(expr)
+    except CalcError as e:
+        return f"계산 못 함: {re.sub(r'<[^>]+>', '', str(e))} — 식을 고쳐 다시 부르거나 그대로 안내."
+    label = str(a.get("label") or "").strip()[:80]
+    text = (f"🧮 {esc(label)}\n" if label else "") + f"<code>{esc(expr[:120])}</code> = <b>{esc(out)}</b>"
+    msg = getattr(ctx, "request_msg", None)
+    try:
+        if msg is not None:
+            await msg.reply_text(text, parse_mode="HTML")
+        else:
+            await ctx.bot.send_message(ctx.chat_id, text, parse_mode="HTML")
+        ctx.quiet = True
+    except Exception:   # noqa: BLE001 — 못 올렸으면 AI 가 결과로 답하게
+        pass
+    return f"{expr} = {out}" + (" (방에 올렸음 — 따로 답하지 않음)" if ctx.quiet else "")
+
+
+def _register_tool() -> None:
+    from . import tools
+    if "calculate" in tools._BY_NAME:
+        return
+    tools.register_tool(tools.Tool(
+        "calculate",
+        "정확한 계산 (AI 머리로 계산하지 말고 이것). 말로 한 계산을 식으로 바꿔 expr 에: 사칙연산·%·거듭제곱·천/만/억/조 "
+        "('1억*12%', '(300000-12000)*1.1'), 방정식 'x^2-5x+6=0'·연립 'x+y=10; x-y=2', '미분 x^3', '적분 x^2 0 3', "
+        "'인수분해 x^2-1', '극한 sin(x)/x 0'. 변수는 x y z 한 글자. 결과는 방에 바로 올라가니 다시 답하지 않음. "
+        "label = 무엇의 계산인지 짧게 ('1년 이자').",
+        {"expr": {"type": "string", "description": "계산식 (위 형식)"},
+         "label": {"type": "string", "description": "무슨 계산인지 짧게 (선택)"}},
+        ["expr"], t_calculate), read_only=True)
+
+
+_register_tool()
 
 
 # ── 명령 ───────────────────────────────────────────────

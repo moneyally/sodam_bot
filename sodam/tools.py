@@ -1648,6 +1648,7 @@ CORE_TOOLS = frozenset({
     "feature_request",    # 못 하는 일 = 바로 기능 요청으로 접수 (8번 규칙)
     "attendance",         # 📅 출석·🎟 복권 '소담아 출석' (2026-10-11 FOX 고객, panels/lottery.py)
     "music",              # 🎵 소담 뮤직봇 '○○ 틀어줘' (2026-10-08 — 음성채팅 DJ, panels/music.py)
+    "calculate",          # 🧮 말로 한 계산 → 정확한 값 (2026-12-19 오너, sodam/calc.py — 결과 바로 올림·AI 재호출 없음)
     "find_photo",         # 🖼 '이채영 사진 줘' 웹에서 사진 찾아 올리기 (2026-11-19 블리비 라운지, panels/findphoto.py)
     # 오너 1:1 에서만 보임 (다른 목록엔 영향 없음). '업데이트 보고' 때 불러오다 캐시가 깨져 실행 상한($0.05)에 걸림 (#2634, 2026-10-06)
     "owner_server_status"})

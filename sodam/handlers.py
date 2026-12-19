@@ -737,6 +737,9 @@ async def on_group_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         # 🎵 '소담아 ○○ 틀어' = '.노래 ○○' 와 같게 코드로 바로 (AI 왕복·25초 상한·두 번째 곡 막힘 없앰, panels/music.fast_request)
         if await _music.fast_request(svc, bot, msg, role, request):
             return
+        # 🧮 '소담아 1억*12%' 처럼 식만 던지면 코드로 바로 (AI 0원, sodam/calc.fast_request)
+        if await _calc.fast_request(svc, bot, msg, request):
+            return
         await ai_reply(context, msg, role, request, scan, via=via)
 
 
