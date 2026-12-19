@@ -42,6 +42,46 @@ def comeback_only_without_savage():
     assert "똑같이 욕으로" in txt and "최고 수위" not in txt, txt
 
 
+@test
+def recent_answers_are_listed_as_do_not_repeat():
+    """2026-12-19 일루왕: 소담이 6번 연속 '~까지 털어야 드립 한 줄 나오냐' — 최근 답을 꼬리에 박아 반복 금지."""
+    old = ["컴포즈 빨대까지 털어야 드립 한 줄 나오냐 ㅋㅋ", "아빠 시럽까지 털어야 한 줄 나오냐 ㅋㅋ"]
+    txt = _tail(savage=True, avoid=old)
+    assert "반복 금지" in txt and old[0] in txt and old[1] in txt, txt
+    assert "반복 금지" not in _tail(avoid=old), "말싸움 아니면 안 붙음"
+    assert "반복 금지" in _tail(comeback=True, avoid=old)
+
+
+@test
+async def recent_answers_reads_this_rooms_last_ai_turns():
+    import time
+    from sodam import agent, memory  # noqa: F401  (ai_turns 표 등록)
+    db = await make_db()
+    now = int(time.time())
+    for i, (cid, ts, ans) in enumerate([(CHAT, now - 60, "첫 답"), (CHAT, now - 30, "둘째 답"),
+                                        (CHAT, now - 4000, "오래된 답"), (-999, now - 10, "딴 방 답")]):
+        await db._write("INSERT INTO ai_turns(chat_id, user_id, ts, via, request, answer) VALUES(?,?,?,?,?,?)",
+                        (cid, 5, ts, "call", "q", ans))
+    assert await agent.recent_answers(db, CHAT) == ["둘째 답", "첫 답"]
+
+
+@test
+async def insult_run_sends_recent_answers_to_the_model():
+    """agent 가 실제로 최근 답을 모델 요청 끝에 실어 보내는지 (작은 모델도 보게)."""
+    import time
+    from fake_llm import Room, reply
+    r = await Room().open()
+    await savage.set_on(r.db, Room.CHAT, True)
+    await r.db._write("INSERT INTO ai_turns(chat_id, user_id, ts, via, request, answer) VALUES(?,?,?,?,?,?)",
+                      (Room.CHAT, 5, int(time.time()) - 60, "call", "q", "빨대까지 털어야 드립 한 줄 나오냐 ㅋㅋ"))
+    r.llm.script = [reply("ㅋㅋ 시럽 도둑은 너지")]
+    await r.say(fake_user(5, "철수"), "소담아 느금마 시럽도둑~")
+    chats = r.llm.of("chat")
+    last = chats[-1]["messages"][-1]["content"]
+    last = last if isinstance(last, str) else " ".join(x.get("text", "") for x in last)
+    assert "반복 금지" in last and "빨대까지 털어야" in last, last[-400:]
+
+
 # ── 시크릿: 설정에 안 뜨고 지시문으로 못 바꿈 ────────────────
 @test
 def not_a_room_setting_so_change_setting_cannot_touch_it():
