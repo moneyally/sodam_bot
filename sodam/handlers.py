@@ -60,6 +60,8 @@ from .panels import chatrank as _chatrank  # noqa: E402
 _chatrank.register_commands()   # .순위 (방장이 꾸민 채팅 순위)
 from . import rates as _rates  # noqa: E402
 _rates.register_commands()      # .시세 · .환율 (USDT↔원 실시간)
+from . import calc as _calc  # noqa: E402
+_calc.register_commands()       # .계산 (사칙연산·방정식·미분·적분, AI 없이)
 from .panels import music as _music  # noqa: E402  ('소담아 ○○ 틀어' 바로 신청)
 from . import trontx as _trontx  # noqa: E402  (AI 도구 track_tx 등록도 import 때)
 _trontx.register_commands()     # .트젝 · .추적 (트론 USDT 거래 추적)
