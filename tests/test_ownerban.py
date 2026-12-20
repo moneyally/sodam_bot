@@ -150,5 +150,73 @@ async def group_command_is_deleted_and_answer_goes_to_owner_dm():
     assert getattr(msg, "deleted", True)
 
 
+# ── 오너 버튼 화면 ─────────────────────────────────────────
+@test
+async def owner_button_adds_and_removes():
+    from harness import press
+    db, svc, bot = await setup()
+    q = await press(svc, bot, OWNER, "m:obn")
+    assert q.edits and "오너 밴" in q.edits[0][0], (q.answers, q.edits)
+    await press(svc, bot, OWNER, "m:obna")
+    from sodam import menu
+    ok = await menu.handle_input(svc, bot, FakeMsg(OWNER, fake_user(OWNER, "오너"), f"{BAD} 사기꾼"))
+    assert ok
+    await settle()
+    assert await ownerban.is_banned(db, BAD) and sorted(bans(bot)) == sorted(ROOMS)
+    await press(svc, bot, OWNER, f"m:obnx:{BAD}")
+    await settle()
+    assert not await ownerban.is_banned(db, BAD)
+
+
+@test
+async def non_owner_cannot_open_or_add():
+    from harness import press
+    db, svc, bot = await setup()
+    await press(svc, bot, ADMIN, "m:obna")
+    from sodam import menu
+    await menu.handle_input(svc, bot, FakeMsg(ADMIN, fake_user(ADMIN, "관리자"), f"{BAD}"))
+    await press(svc, bot, ADMIN, f"m:obnx:{BAD}")
+    assert not await ownerban.is_banned(db, BAD) and bans(bot) == []
+
+
+# ── 클론봇: 본체 명단 따라가기 ─────────────────────────────
+@test
+async def clone_follows_main_list():
+    import sqlite3, tempfile
+    from pathlib import Path
+    root = Path(tempfile.mkdtemp())
+    main = root / "sodam.db"
+    con = sqlite3.connect(main)
+    con.execute("CREATE TABLE owner_bans (user_id INTEGER PRIMARY KEY, reason TEXT, by_id INTEGER, ts INTEGER)")
+    con.execute("INSERT INTO owner_bans VALUES (?, '사기', ?, 0)", (BAD, OWNER))
+    con.commit()
+    (root / "clones" / "c1").mkdir(parents=True)
+    db, svc, bot = await setup()
+    db.path = str(root / "clones" / "c1" / "sodam.db")
+    ownerban._MAIN_AT = 0
+    assert await ownerban.is_banned(db, BAD), "클론은 본체 명단도 봄"
+    try:
+        await svc.mod.unban(bot, ROOMS[0], BAD, ADMIN)
+        raise AssertionError("클론 관리자도 못 풂")
+    except OwnerLocked:
+        pass
+    await ownerban.tick(svc, bot)
+    assert sorted(bans(bot)) == sorted(ROOMS), "클론 방 전부 밴"
+    await ownerban.tick(svc, bot)
+    assert len(bans(bot)) == len(ROOMS), "한 번만"
+    con.execute("DELETE FROM owner_bans"); con.commit(); con.close()
+    ownerban._MAIN_AT = 0
+    await ownerban.tick(svc, bot)
+    assert sorted(c[1] for c in bot.calls if c[0] == "unban" and c[2] == BAD) == sorted(ROOMS), "본체에서 빼면 클론도 풂"
+    ownerban._MAIN, ownerban._MAIN_AT = {}, 0
+
+
+@test
+async def main_bot_tick_does_nothing():
+    db, svc, bot = await setup()
+    await ownerban.tick(svc, bot)
+    assert bans(bot) == []
+
+
 if __name__ == "__main__":
     run_all()

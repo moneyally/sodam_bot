@@ -8,7 +8,10 @@
 - 새 방·나중에 들어온 사람: 입장 훅(`_on_join`)·그룹 글 훅(`_on_message`)이 명단이면 바로 밴.
 - 소담 통한 해제(.밴해제·AI·버튼)는 `moderation._owner_lock_gate` 가 오너 아니면 거절 (OwnerLocked).
 - 방에는 아무 글도 안 띄운다. 기록은 방 관리 기록(mod_log)에 'ban / 오너 밴 (사유)' 한 줄만 — 방 멤버에겐 안 보임.
-- 명단은 봇 DB 단위 → 화이트라벨 클론 방엔 안 걸림 (클론은 DB 가 따로).
+- 클론봇: 본체 명단(data/sodam.db owner_bans)을 읽기 전용으로 같이 봄 (`_main_rows`). 클론의 30초 틱(`tick`)이
+  본체에 새로 들어온 사람을 클론 방 전부에서 밴, 본체에서 빠진 사람은 풂 (적용한 목록 chat_state(0) ownerban_applied).
+  클론 관리자도 못 풂(관문이 합친 명단을 봄). 클론에서 `.오너밴` 을 치면 그 클론 명단에만.
+- 오너 버튼: 메인 ⛔ m:obn (panels/ownerban.py) — 명단·➕ 추가·🗑 해제.
 """
 from __future__ import annotations
 
@@ -40,15 +43,45 @@ CREATE TABLE IF NOT EXISTS owner_bans (
 
 _SET: set[int] | None = None
 _AT = 0.0
+_MAIN: dict[int, tuple[str, int | None]] = {}
+_MAIN_AT = 0.0
+
+
+def _read_main(path) -> dict[int, tuple[str, int | None]]:
+    import sqlite3
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+    try:
+        return {int(u): (r or "", b) for u, r, b in con.execute("SELECT user_id, reason, by_id FROM owner_bans")}
+    except sqlite3.Error:
+        return {}
+    finally:
+        con.close()
+
+
+async def _main_rows(db) -> dict[int, tuple[str, int | None]]:
+    """클론봇이면 본체 명단 {사람: (사유, 건 오너)} (30초 캐시), 본체면 {}."""
+    global _MAIN, _MAIN_AT
+    from .mediastore import main_db_of
+    main = main_db_of(getattr(db, "path", "") or "")
+    if main is None:
+        return {}
+    if time.monotonic() - _MAIN_AT > TTL:
+        try:
+            _MAIN = await asyncio.to_thread(_read_main, main)
+        except Exception:  # noqa: BLE001 — 본체 DB 를 못 읽으면 지난 값 유지
+            log.warning("ownerban: 본체 명단 못 읽음", exc_info=True)
+        _MAIN_AT = time.monotonic()
+    return _MAIN
 
 
 async def banned_ids(db) -> set[int]:
-    """명단 전체 (30초 캐시, add/remove 가 즉시 비움) — 메시지마다 불려서 DB 왕복을 안 만듦."""
+    """명단 전체 (이 봇 + 클론이면 본체, 30초 캐시, add/remove 가 즉시 비움) — 메시지마다 불려서 DB 왕복을 안 만듦."""
     global _SET, _AT
     if _SET is None or time.monotonic() - _AT > TTL:
         _SET = {int(r["user_id"]) for r in await db._all("SELECT user_id FROM owner_bans")}
         _AT = time.monotonic()
-    return _SET
+    main = await _main_rows(db)
+    return _SET | set(main) if main else _SET
 
 
 def _clear() -> None:
@@ -82,7 +115,9 @@ async def listed(db) -> list:
 async def entry(db, user_id: int) -> tuple[str, int | None]:
     """(사유, 건 오너 id)."""
     r = await db._one("SELECT reason, by_id FROM owner_bans WHERE user_id=?", (int(user_id),))
-    return ((r["reason"] or "") if r else ""), (r["by_id"] if r else None)
+    if r:
+        return (r["reason"] or ""), r["by_id"]
+    return (await _main_rows(db)).get(int(user_id), ("", None))
 
 
 async def rooms(db) -> list[int]:
@@ -201,8 +236,74 @@ async def _on_message(svc, bot, msg, role) -> None:
         await _reban(svc, bot, msg.chat_id, u, "글을 써서")
 
 
+APPLIED_KEY = "ownerban_applied"
+
+
+async def tick(svc, bot) -> None:
+    """클론봇만: 본체 명단을 이 클론 방들에 맞춤 (새로 들어온 사람 밴 · 본체에서 빠진 사람 풂). 한 틱에 한 명씩."""
+    main = await _main_rows(svc.db)
+    applied = set(await svc.db.get_state(0, APPLIED_KEY) or [])
+    from .mediastore import main_db_of
+    if main_db_of(getattr(svc.db, "path", "") or "") is None:
+        return
+    local = {int(r["user_id"]) for r in await svc.db._all("SELECT user_id FROM owner_bans")}
+    new = sorted(set(main) - applied)
+    gone = sorted(applied - set(main) - local)
+    if new:
+        uid = new[0]
+        await svc.db.set_state(0, APPLIED_KEY, sorted(applied | {uid}))   # 먼저 적어 다음 틱이 또 안 돌게
+        reason, actor = main[uid]
+        ok, bad = await ban_everywhere(svc, bot, uid, reason, actor or bot.id)
+        log.info("ownerban(클론): %s 본체 명단 → 방 %d개 밴, %d개 실패", uid, ok, len(bad))
+    elif gone:
+        uid = gone[0]
+        await svc.db.set_state(0, APPLIED_KEY, sorted(applied - {uid}))
+        owners = sorted(await svc.perms.owners())
+        await unban_everywhere(svc, bot, uid, owners[0] if owners else bot.id)
+        log.info("ownerban(클론): %s 본체에서 해제 → 방 밴 풂", uid)
+
+
 hooks.add_member_join_hook(_on_join)
 hooks.add_group_message_hook(_on_message)
+hooks.add_tick_hook(tick)
+
+
+# ── 시작 (명령·버튼 공통) ─────────────────────────────────
+async def start_ban(svc, bot, uid: int, name: str, reason: str, owner_id: int) -> str:
+    """명단에 넣고 모든 방 밴을 뒤에서 시작. 돌려주는 글 = 바로 보여 줄 안내 (결과 요약은 끝나면 오너 1:1)."""
+    if uid in await svc.perms.owners() or uid == bot.id:
+        return "오너·소담 자신은 오너 밴을 걸 수 없어."
+    await add(svc.db, uid, reason, owner_id)
+    n = len(await rooms(svc.db))
+
+    async def job():
+        ok, bad = await ban_everywhere(svc, bot, uid, reason, owner_id)
+        lines = [f"⛔ <b>{esc(name)}</b> 오너 밴 끝: {ok}개 방 밴" + (f", {len(bad)}개 실패" if bad else "")]
+        for cid, why in bad[:10]:
+            lines.append(f"• <code>{cid}</code> — {esc(why[:80])}")
+        if len(bad) > 10:
+            lines.append(f"… 외 {len(bad) - 10}개")
+        lines.append("앞으로 누가 풀거나 다시 들어와도 바로 다시 밴해. 클론봇 방도 30초 안에 같이 걸려.")
+        try:
+            await bot.send_message(owner_id, "\n".join(lines), parse_mode="HTML")
+        except TelegramError:
+            pass
+    persist.spawn(job())
+    return f"⛔ <b>{esc(name)}</b> (<code>{uid}</code>) 오너 밴 시작 — 방 {n}개. 끝나면 결과 알려줄게."
+
+
+async def start_unban(svc, bot, uid: int, name: str, owner_id: int) -> str:
+    if not await remove(svc.db, uid):
+        return f"<b>{esc(name)}</b> 님은 오너 밴 명단에 없어."
+
+    async def job():
+        n = await unban_everywhere(svc, bot, uid, owner_id)
+        try:
+            await bot.send_message(owner_id, f"✅ <b>{esc(name)}</b> {n}개 방에서 밴 풀었어.", parse_mode="HTML")
+        except TelegramError:
+            pass
+    persist.spawn(job())
+    return f"✅ <b>{esc(name)}</b> 오너 밴 해제 — 모든 방 밴 푸는 중. 클론봇 방도 30초 안에 풀려."
 
 
 # ── 명령 (오너만) ─────────────────────────────────────────
@@ -234,27 +335,8 @@ async def c_ownerban(ctx) -> None:
             "SELECT first_name, last_name, username FROM users WHERE user_id=?", (uid,))):
         from .util import display_name
         name = display_name(u["first_name"], u["last_name"], u["username"]) or name
-    if uid in await ctx.svc.perms.owners() or uid == ctx.bot.id:
-        await _answer(ctx, "오너·소담 자신은 오너 밴을 걸 수 없어.")
-        return
     reason = " ".join(rest).strip()
-    await add(ctx.svc.db, uid, reason, ctx.user.id)
-    n = len(await rooms(ctx.svc.db))
-    await _answer(ctx, f"⛔ <b>{esc(name)}</b> (<code>{uid}</code>) 오너 밴 시작 — 방 {n}개. 끝나면 결과 알려줄게.")
-
-    async def job():
-        ok, bad = await ban_everywhere(ctx.svc, ctx.bot, uid, reason, ctx.user.id)
-        lines = [f"⛔ <b>{esc(name)}</b> 오너 밴 끝: {ok}개 방 밴" + (f", {len(bad)}개 실패" if bad else "")]
-        for cid, why in bad[:10]:
-            lines.append(f"• <code>{cid}</code> — {esc(why[:80])}")
-        if len(bad) > 10:
-            lines.append(f"… 외 {len(bad) - 10}개")
-        lines.append("앞으로 누가 풀거나 다시 들어와도 바로 다시 밴해.")
-        try:
-            await ctx.bot.send_message(ctx.user.id, "\n".join(lines), parse_mode="HTML")
-        except TelegramError:
-            pass
-    persist.spawn(job())
+    await _answer(ctx, await start_ban(ctx.svc, ctx.bot, uid, name, reason, ctx.user.id))
 
 
 async def c_ownerban_off(ctx) -> None:
@@ -266,18 +348,7 @@ async def c_ownerban_off(ctx) -> None:
     if not t:
         return
     uid, name, _ = t
-    if not await remove(ctx.svc.db, uid):
-        await _answer(ctx, f"<b>{esc(name)}</b> 님은 오너 밴 명단에 없어.")
-        return
-    await _answer(ctx, f"✅ <b>{esc(name)}</b> 오너 밴 해제 — 모든 방 밴 푸는 중.")
-
-    async def job():
-        n = await unban_everywhere(ctx.svc, ctx.bot, uid, ctx.user.id)
-        try:
-            await ctx.bot.send_message(ctx.user.id, f"✅ <b>{esc(name)}</b> {n}개 방에서 밴 풀었어.", parse_mode="HTML")
-        except TelegramError:
-            pass
-    persist.spawn(job())
+    await _answer(ctx, await start_unban(ctx.svc, ctx.bot, uid, name, ctx.user.id))
 
 
 async def c_ownerban_list(ctx) -> None:
