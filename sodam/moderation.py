@@ -215,8 +215,11 @@ class Moderator:
 
     async def _owner_lock_gate(self, chat_id: int, user_id: int, actor_id: int | None, kind: str) -> None:
         """오너 잠금(뮤트/밴)이 걸린 사람은 오너만 풀 수 있음 — 그 밖은 OwnerLocked 로 거절."""
-        from . import ownerlock   # 늦게 import (순환 방지)
-        if await ownerlock.is_locked(self.db, chat_id, user_id, kind) and actor_id not in await self.perms.owners():
+        from . import ownerban, ownerlock   # 늦게 import (순환 방지)
+        locked = await ownerlock.is_locked(self.db, chat_id, user_id, kind)
+        if not locked and kind == "ban":
+            locked = await ownerban.is_banned(self.db, user_id)     # ⛔ 오너 밴(모든 방) 도 오너만 풂
+        if locked and actor_id not in await self.perms.owners():
             raise OwnerLocked()
 
     async def unmute(self, bot: Bot, chat_id: int, user_id: int, actor_id: int | None) -> None:

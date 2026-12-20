@@ -1912,7 +1912,7 @@ COMMANDS: list[Cmd] = [
     Cmd(("보호목록", "protectlist"), c_protectlist, Role.ADMIN, help="보호 멤버 목록", group="관리자"),
     Cmd(("잠금뮤트", "오너뮤트", "영구잠금뮤트", "lockmute"), c_lockmute, Role.OWNER, usage="@user [사유]",
         help="오너 잠금 뮤트 (영구·오너만 해제)", group="오너"),
-    Cmd(("잠금밴", "오너밴", "영구잠금밴", "lockban"), c_lockban, Role.OWNER, usage="@user [사유]",
+    Cmd(("잠금밴", "영구잠금밴", "lockban"), c_lockban, Role.OWNER, usage="@user [사유]",
         help="오너 잠금 밴 (영구·음성방까지·오너만 해제)", group="오너"),
     Cmd(("오너잠금해제", "잠금뮤트해제", "잠금밴해제", "ownerunlock"), c_ownerunlock, Role.OWNER, usage="@user",
         help="오너 잠금(뮤트/밴) 풀기", group="오너"),
