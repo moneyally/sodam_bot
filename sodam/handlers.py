@@ -27,7 +27,7 @@ from . import (accountage, addressee, anomaly, cards, casino, channel, cleanup, 
                stats, subscription, vision)
 from .cas import ALLOW_KEY, blocks as cas_blocks
 from . import addguard, agent, aiqueue, apikeys, invitelock, menurec, subgate
-from . import autoreply, cleanservice, disable, dmai, emojilab, joinpending, karma, leavelock, mediastore, medialog, modactions, notes, ownerlock, phishguard, report, translate
+from . import autoreply, cleanservice, disable, dmai, emojilab, joinpending, karma, leavelock, mediastore, medialog, modactions, notes, ownerban, ownerlock, phishguard, report, translate
 from .panels import motionbanner
 from .panels import repost as _repost
 
@@ -47,6 +47,7 @@ autoreply.register_commands()   # .reply 명령 (commands → menu → panels �
 notes.register_commands()       # .저장 명령 (#이름 노트)
 disable.register_commands()     # .명령끄기 · .명령켜기 · .꺼진명령
 karma.register_commands()       # .평판 · .평판순위 (+1 추천)
+ownerban.register_commands()    # .오너밴 · .오너밴해제 · .오너밴목록 (오너: 모든 방 밴 + 다시 밴)
 dmai.register_commands()        # .AI허용 · .AI허용해제 · .AI허용목록 (오너: 1:1 AI 허용 명단)
 invitelock.register_commands()  # .초대차단 · .초대차단해제 · .초대차단목록 (오너: 봇 초대 차단·체험농사 방지)
 menurec.register_commands()     # .점메추 · .저메추 · .야메추 · .뭐먹지 (메뉴 추천)
@@ -546,6 +547,7 @@ async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if old.status != new.status and (old.status in admin_states or new.status in admin_states):
         svc.perms.forget(cmu.chat.id)  # 관리자 목록 캐시 갱신
     await ownerlock.on_status_change(context, cmu)  # 🔒 오너 잠금: 관리자가 뮤트·밴 풀면 즉시 다시 (자체 try)
+    await ownerban.on_status_change(context, cmu)   # ⛔ 오너 밴: 모든 방 명단 — 풀리거나 들어오면 다시 밴 (자체 try)
     if not _in_chat(old) and _in_chat(new):
         await handle_new_member(context, cmu.chat.id, cmu.chat.title, new.user, getattr(cmu, "from_user", None), join_how(cmu))
     elif _in_chat(old) and not _in_chat(new):
