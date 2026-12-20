@@ -165,6 +165,7 @@ def _blocked(msg: str) -> bool:
 
 WAY_ROUNDS = 3                   # 우회 길을 번갈아 몇 바퀴 (막힘이 요청마다 무작위 — 2026-10-12 실측)
 WAY_GAP = 0.7                    # 다시 두드리기 전 쉬는 초
+GONE_MAX = 3                     # '이 영상 없음'이 이만큼 나오면 더 안 두드림 (길·쿠키 바꿔도 같으면 진짜 없는 영상)
 
 
 def _way_retry(msg: str) -> bool:
@@ -255,6 +256,19 @@ class Source:
         return opts
 
     @staticmethod
+    def _mode(cookie, via) -> str:
+        return ("ck" if cookie else "") + ("way" if via else "") or "bare"
+
+    @classmethod
+    def _prefer(cls, tries: list, mode: str | None) -> list:
+        """지난번에 된 방식(쿠키+길·길만·쿠키만·맨몸)을 맨 앞으로 (나머지 순서는 그대로).
+        2026-12-20 실측: 쿠키+WARP 만 통하는 날 매 곡 'WARP만' 6번을 먼저 두드려 신청~재생 10초+ ('다른 봇은 3초')."""
+        if mode != "ckway":        # 쿠키만·맨몸이 됐다고 WARP 를 뒤로 미루진 않음 (그건 예전 순서가 맞음)
+            return tries
+        first = [t for t in tries if cls._mode(*t) == mode]
+        return first + [t for t in tries if cls._mode(*t) != mode]
+
+    @staticmethod
     def _try_order(jar_s: list[str], way_seq: list[str]) -> list[tuple[str | None, str | None]]:
         """쿠키·우회길 조합 시도 순서. 서버 실측 2026-11-01: 유튜브가 WARP 출구 IP 를 '봇'으로 학습하면
         쿠키만(서버 IP)·WARP만(쿠키 없이)은 둘 다 막히고 **쿠키+WARP 조합만 통과** (WARP 계정을 바꿔도 같은
@@ -283,9 +297,12 @@ class Source:
         start = self._way if self._way < len(ways) else 0
         jar_s = random.sample(jar, len(jar)) if jar else []
         way_seq = [ways[(start + i) % len(ways)] for i in range(len(ways))]
-        tries = self._try_order(jar_s, way_seq)
+        ok = getattr(self, "_ok_mode", None)      # (방식, 쿠키 있었나, 길 있었나) — 쿠키·길이 바뀌면 예전 순서로
+        tries = self._prefer(self._try_order(jar_s, way_seq),
+                             ok[0] if ok and ok[1:] == (bool(jar_s), bool(way_seq)) else None)
         last = ""
         dead: set[str] = set()                    # 다시 두드려도 소용없는 길 (연결 안 됨·없는 영상 등) — 그 길만 건너뜀
+        gone = 0                                  # '이 영상 없음' 답 수 — 길마다 다 같으면 진짜 없는 영상 (8번×2초 낭비 막기)
         for n, (cookie, via) in enumerate(tries):
             if via and via in dead:
                 continue
@@ -294,9 +311,14 @@ class Source:
                     got = fn(ydl)
                 if via:
                     self._way = ways.index(via)
+                self._ok_mode = (self._mode(cookie, via), bool(jar_s), bool(way_seq))   # 다음 곡은 이 방식부터
                 return got
             except yt_dlp.utils.DownloadError as e:
                 last = str(e)
+                if "video is not available" in last.lower():
+                    gone += 1
+                    if gone >= GONE_MAX:
+                        break
                 if via:
                     again = _way_retry(last)
                     if not again:
