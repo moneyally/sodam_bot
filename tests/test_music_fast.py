@@ -116,5 +116,98 @@ async def room_control_delete_removes_the_replied_message():
     assert "답장" in await admintools.t_room_control(ctx, {"action": "delete"})
 
 
+@test
+def reply_this_song_is_played_without_ai():
+    """2026-12-20 오너 '소담아 이거 틀어줘 했을 때 빨리 틀어져야 해' — 답장한 글로 바로 신청."""
+    from types import SimpleNamespace as N
+    user, bot = N(is_bot=False), N(is_bot=True)
+    rq = M.reply_query
+    m = lambda src: N(reply_to_message=src)       # noqa: E731
+    assert rq("이거 틀어줘", m(N(audio=object(), text=None, caption=None, from_user=user))) == ""
+    assert rq("이거 틀어", m(N(audio=None, voice=None, document=None, text="https://youtu.be/abc 이거 좋음", from_user=user))) \
+        == "https://youtu.be/abc"
+    assert rq("틀어줘", m(N(audio=None, voice=None, document=None, text="아이유 밤편지", from_user=user))) == "아이유 밤편지"
+    assert rq("이 노래 틀어줘", m(N(audio=None, voice=None, document=None, text="아이유 밤편지 틀어줘", from_user=user))) \
+        == "아이유 밤편지", "남이 친 '○○ 틀어줘' 에 답장 → 끝의 '틀어줘'는 뗌"
+    assert rq("이거 틀어줘", m(N(audio=None, voice=None, document=None, text="🎵 지금 곡: 밤편지", from_user=bot))) is None, \
+        "봇 카드에 '이거 틀어' = 다시 틀기일 수 있음 → AI"
+    assert rq("이거 뭐야", m(N(audio=None, voice=None, document=None, text="아이유 밤편지", from_user=user))) is None
+    assert rq("이거 틀어줘", N(reply_to_message=None)) is None
+
+
+@test
+async def reply_this_goes_straight_to_play():
+    db, svc, bot = await world()
+    await ready(db)
+    from types import SimpleNamespace as N
+    src = N(audio=None, voice=None, document=None, text="아이유 밤편지", caption=None, from_user=fake_user(9, "남"))
+    msg = FakeMsg(CHAT, MEMBER, "소담아 이거 틀어줘", reply_to=src)
+    assert await M.fast_request(svc, bot, msg, Role.MEMBER, "이거 틀어줘")
+    assert msg.replies and "아이유 밤편지" in msg.replies[0] and "찾는 중" in msg.replies[0], msg.replies
+
+
+@test
+def last_working_way_is_tried_first_and_gone_videos_stop_early():
+    from sodam.voice import music
+    order = music.Source._try_order(["ck"], ["p1", "p2"])
+    pref = music.Source._prefer(order, "ckway")
+    assert pref[0] == ("ck", "p1") and sorted(pref, key=str) == sorted(order, key=str), "지난번에 된 쿠키+WARP 를 맨 앞으로 (순서만 바뀜)"
+    assert music.Source._prefer(order, None) == order
+    assert music.Source._prefer(order, "ck") == order, "쿠키만 된 건 순서 안 바꿈 (WARP 먼저가 맞음)"
+    import os, sys, tempfile
+    from pathlib import Path
+    from types import SimpleNamespace as N
+
+    class DownloadError(Exception):
+        pass
+    calls = []
+
+    class YDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+    old = sys.modules.get("yt_dlp")
+    sys.modules["yt_dlp"] = N(YoutubeDL=YDL, utils=N(DownloadError=DownloadError))
+    os.environ["MUSIC_PROXY"] = "socks5://127.0.0.1:40000,socks5://127.0.0.1:40001"
+    try:
+        d = tempfile.mkdtemp()
+        y = music.Source(Path(d))
+        (Path(d) / "music_auth").mkdir()
+        (Path(d) / "music_auth" / "a.txt").write_text("x")
+        music.WAY_GAP, gap = 0, music.WAY_GAP
+
+        def only_combo(ydl):        # 쿠키+WARP 만 통함 (2026-12 실측)
+            calls.append((bool(ydl.opts.get("cookiefile")), bool(ydl.opts.get("proxy"))))
+            if ydl.opts.get("cookiefile") and ydl.opts.get("proxy"):
+                return "ok"
+            raise DownloadError("ERROR: [youtube] x: Sign in to confirm you're not a bot")
+        assert y._run(only_combo) == "ok"
+        first = len(calls)
+        calls.clear()
+        assert y._run(only_combo) == "ok" and calls == [(True, True)], ("둘째 곡부턴 된 방식 바로", first, calls)
+
+        def gone(ydl):
+            calls.append(1)
+            raise DownloadError("ERROR: [youtube] x: Video unavailable. This video is not available")
+        calls.clear()
+        try:
+            y._run(gone)
+        except music.MusicError:
+            pass
+        assert len(calls) == music.GONE_MAX, ("없는 영상은 몇 번만", len(calls))
+    finally:
+        music.WAY_GAP = gap
+        os.environ.pop("MUSIC_PROXY", None)
+        if old is None:
+            sys.modules.pop("yt_dlp", None)
+        else:
+            sys.modules["yt_dlp"] = old
+
+
 if __name__ == "__main__":
     asyncio.run(run_all())

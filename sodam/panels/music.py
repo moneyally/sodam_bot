@@ -417,11 +417,39 @@ def fast_songs(request: str) -> list[str] | None:
     return out
 
 
+_THIS = re.compile(r"^\s*(?:이거|이것|요거|이\s?노래|이\s?곡|이\s?링크|이\s?음악)?\s*(?:좀\s*)?틀어"
+                   r"\s*(?:줘요|줘라|주라|주세요|줄래|봐라|줘|라|봐|도)?\s*[.!~ㅋㅎ♡♥❤🎵🎶\s]*$")
+_LINK = re.compile(r"https?://\S+")
+
+
+def reply_query(request: str, msg) -> str | None:
+    """'소담아 이거 틀어줘'를 글에 답장하며 → 틀 것: 음악 파일이면 ''(파일 그대로), 링크면 그 링크,
+    짧은 글(제목)이면 그 글. 판단이 필요하면 None (AI 로). 2026-12-20 오너 '이거 틀어줘 했을 때 빨리 틀어져야 해'."""
+    src = getattr(msg, "reply_to_message", None)
+    if src is None or not _THIS.match(request or ""):
+        return None
+    doc = getattr(src, "document", None)
+    if getattr(src, "audio", None) or getattr(src, "voice", None) or (
+            doc and ((doc.mime_type or "").startswith("audio/") or Path(doc.file_name or "").suffix.lower() in AUDIO_EXT)):
+        return ""
+    text = (getattr(src, "text", None) or getattr(src, "caption", None) or "").strip()
+    link = _LINK.search(text)
+    if link:
+        return link.group(0)[:300]
+    fu = getattr(src, "from_user", None)
+    if fu is not None and getattr(fu, "is_bot", False):
+        return None                                     # 봇 글(재생 카드 등)에 '이거 틀어' = 다시 틀기·넘기기일 수 있음 → AI
+    if text and len(text) <= 60 and "\n" not in text and "?" not in text:
+        return _FAST_TAIL.sub("", text).strip() or None   # 누가 친 제목 ('아이유 밤편지') — 끝의 '틀어줘'는 뗌
+    return None
+
+
 async def fast_request(svc, bot, msg: Message, role: Role, request: str) -> bool:
-    """그룹방에서 '소담아 ○○ 틀어' 를 AI 없이 바로 신청. 처리했으면 True (AI 안 부름)."""
+    """그룹방에서 '소담아 ○○ 틀어'·'(답장) 이거 틀어줘' 를 AI 없이 바로 신청. 처리했으면 True (AI 안 부름)."""
     if msg.chat_id > 0:
         return False
-    songs = fast_songs(request)
+    rq = reply_query(request, msg)
+    songs = [rq] if rq is not None else fast_songs(request)
     if not songs:
         return False
     if not (await svc.db.get_settings(msg.chat_id)).get("music_enabled", True):
