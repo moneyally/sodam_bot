@@ -1689,7 +1689,9 @@ def warp_pinned_versions_point_at_current_repos():
     from pathlib import Path
     up = (Path(__file__).resolve().parent.parent / "deploy" / "update.sh").read_text()
     assert "github.com/windtf/wireproxy" in up and "whyvl/wireproxy" not in up
-    assert "WIREPROXY_VER=1.1.3" in up and "WGCF_VER=2.3.1" in up
+    # wireproxy 1.1.3 은 유튜브 소리를 못 받음 (서버 실측 2026-12-21) → 1.0.9 에 묶음. 1.1.x 로 올리면 이 시험이 막는다.
+    assert "WIREPROXY_VER=1.0.9" in up and "WGCF_VER=2.3.1" in up
+    assert "WIREPROXY_VER=1.1" not in up
     import re
     for k in ("WIREPROXY_SHA", "WGCF_SHA"):
         assert re.search(rf"^{k}=[0-9a-f]{{64}}$", up, re.M), k

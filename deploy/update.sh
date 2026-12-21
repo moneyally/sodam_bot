@@ -196,13 +196,15 @@ diag_setup() {
 # 🎵 노래 받기 우회 길 (Cloudflare WARP → wireproxy SOCKS5 127.0.0.1:40000). 프로그램은 고정 버전·해시 확인, WARP 무료 계정은 처음 한 번 등록.
 WARP_DIR=${WARP_DIR:-/opt/sodam-warp}
 # 버전을 올리면 해시도 같이 (서버에서 받아 sha256sum 으로 잰 값). 깔린 판이 다르면 warp_fetch 가 새로 받아 바꾼다.
-# 2026-12-21: wgcf 2.2.29→2.3.1, wireproxy 1.0.9→1.1.3 (저장소가 whyvl → windtf 로 옮김). 서버에서 지금 설정 그대로 warp=on·새 계정 등록 확인.
+# 2026-12-21: wgcf 2.2.29→2.3.1 (새 계정 등록·generate 서버 확인). wireproxy 는 1.0.9 에 묶어 둔다 — 1.1.3 은 와프 연결(warp=on)은
+# 되는데 유튜브 소리가 '형식 없음'으로 안 받아짐 (같은 계정·쿠키·곡으로 옛판·새판 나란히 2곡씩 서버 실측: 옛판 2/2, 새판 0/2).
+# 올리려면 먼저 그 비교를 다시 해 볼 것. 저장소는 whyvl → windtf 로 옮겼다 (옛 주소도 넘겨 줌).
 WGCF_VER=2.3.1
 WGCF_URL=https://github.com/ViRb3/wgcf/releases/download/v${WGCF_VER}/wgcf_${WGCF_VER}_linux_amd64
 WGCF_SHA=4fb7a136aa470ece11d17949c7db07b040ec9c604742dc8680bcf1889f85d0c8
-WIREPROXY_VER=1.1.3
+WIREPROXY_VER=1.0.9
 WIREPROXY_URL=https://github.com/windtf/wireproxy/releases/download/v${WIREPROXY_VER}/wireproxy_linux_amd64.tar.gz
-WIREPROXY_SHA=e88c1d090740373fc606c1bafd81d9a5eadc642cce5667616e20e9d7a444f51c
+WIREPROXY_SHA=beea2016a34e24762d539d7ff727188ab6709e58072d7a69085c5d4f0ae665dc
 # 길 두 개 (2026-10-09): WARP 계정 둘 = 따로 도는 터널 둘 → 한쪽 프로그램이 죽거나 막혀도 다른 길로 (코드가 지난번에 된 길부터).
 # 나가는 IP 는 Cloudflare 가 정해서 같을 수도 있음 → 상태 파일에 두 길의 IP 를 남김.
 # warp_fetch <폴더>: wireproxy·wgcf 가 정한 버전이 아니면 받아서 해시를 확인하고 바꾼다 (같은 폴더 안 임시 파일 →
