@@ -1548,7 +1548,7 @@ def music_has_two_warp_routes_and_one_dead_route_is_not_fatal():
     w2 = (dep / "sodam-warp2.service").read_text()
     assert "/opt/sodam-warp2/wireproxy -s -c /opt/sodam-warp2/wireproxy.conf" in w2 and "/opt/sodam-warp/" not in w2
     assert "MUSIC_PROXY=socks5://127.0.0.1:40000,socks5://127.0.0.1:40001" in (dep / "sodam-voice.service").read_text()
-    funcs = "\n".join(m.group(0) for m in re.finditer(r"(?ms)^(warp_one|warp_setup)\(\) \{.*?^\}", up))
+    funcs = "\n".join(m.group(0) for m in re.finditer(r"(?ms)^(warp_fetch|warp_one|warp_setup)\(\) \{.*?^\}", up))
     assert "warp_one sodam-warp2" in funcs, "둘째 길 설치"
     t = Path(tempfile.mkdtemp())
     app, units = t / "app", t / "units"
@@ -1564,6 +1564,7 @@ def music_has_two_warp_routes_and_one_dead_route_is_not_fatal():
         (t / d / "wgcf-profile.conf").write_text("[Interface]\n")
     script = f"""set -euo pipefail
 RUN_AS=$(id -un); APP_DIR={app}; UNIT_DIR={units}; WARP_DIR={t}/w; WIREPROXY_URL=x; WGCF_URL=x
+WIREPROXY_VER=9; WGCF_VER=9; WIREPROXY_SHA=0; WGCF_SHA=0
 SYSTEMCTL=true
 log() {{ echo "LOG $*"; }}
 report() {{ echo "$2" > {t}/$1; }}
@@ -1579,6 +1580,119 @@ echo done
     assert st.startswith("warp_ok") and "sodam-warp=ok(104.28.1.1)" in st and "sodam-warp2=fail" in st, st
     assert "BindAddress = 127.0.0.1:40001" in (t / "w2" / "wireproxy.conf").read_text()
     assert (units / "sodam-warp2.service").exists()
+
+
+def _warp_run(tmp, *, installed: str | None, payload_ok: bool, good_sha: bool):
+    """warp_fetch·warp_one 을 가짜 curl·systemctl 로 돌린다. 받은 꾸러미는 진짜 tar.gz·파일(해시 맞음/틀림)."""
+    import hashlib
+    import io
+    import os
+    import re
+    import subprocess
+    import tarfile
+    from pathlib import Path
+    dep = Path(__file__).resolve().parent.parent / "deploy"
+    up = (dep / "update.sh").read_text()
+    funcs = "\n".join(m.group(0) for m in re.finditer(r"(?ms)^(warp_fetch|warp_one|warp_setup)\(\) \{.*?^\}", up))
+    t = Path(tmp)
+    app, units, srv = t / "app", t / "units", t / "srv"
+    (app / "deploy").mkdir(parents=True)
+    units.mkdir()
+    srv.mkdir()
+    (app / "deploy" / "sodam-warp.service").write_text((dep / "sodam-warp.service").read_text())
+    new_wp = "#!/bin/sh\necho 'wireproxy, version 7.7.7'\n"
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        data = new_wp.encode()
+        info = tarfile.TarInfo("wireproxy")
+        info.size, info.mode = len(data), 0o755
+        tf.addfile(info, io.BytesIO(data))
+    (srv / "wp.tgz").write_bytes(buf.getvalue())
+    (srv / "wgcf").write_text("#!/bin/sh\necho NEWWGCF\n")
+    wp_sha = hashlib.sha256(buf.getvalue()).hexdigest() if good_sha else "0" * 64
+    wg_sha = hashlib.sha256((srv / "wgcf").read_bytes()).hexdigest() if good_sha else "0" * 64
+    d = t / "w"
+    d.mkdir()
+    if installed:
+        (d / "wireproxy").write_text(f"#!/bin/sh\necho 'wireproxy, version {installed}'\n")
+        (d / "wireproxy").chmod(0o755)
+        (d / "wgcf").write_text("#!/bin/sh\necho OLDWGCF\n")
+        (d / "wgcf").chmod(0o755)
+        (d / ".wgcf_version").write_text(installed + "\n")
+    (d / "wgcf-profile.conf").write_text("[Interface]\n")
+    ok = "true" if payload_ok else "false"
+    script = f"""set -euo pipefail
+RUN_AS=$(id -un); APP_DIR={app}; UNIT_DIR={units}; WARP_DIR={d}
+WIREPROXY_VER=7.7.7; WGCF_VER=7.7.7; WIREPROXY_URL=https://x/wp.tgz; WGCF_URL=https://x/wgcf
+WIREPROXY_SHA={wp_sha}; WGCF_SHA={wg_sha}
+SYSTEMCTL=fake_systemctl
+fake_systemctl() {{ echo "SYSTEMCTL $*" >> {t}/systemctl.log; case "$1" in is-active|is-enabled) return 0;; esac; }}
+log() {{ echo "LOG $*"; }}
+report() {{ echo "$2" > {t}/$1; }}
+sleep() {{ :; }}
+curl() {{
+  case "$*" in
+    *40000*) printf 'ip=104.28.1.1\\nwarp=on\\n'; return 0;;
+  esac
+  {ok} || return 22
+  local out=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
+  case "$out" in *wp.tgz) cp {srv}/wp.tgz "$out";; *wgcf) cp {srv}/wgcf "$out";; esac
+}}
+{funcs}
+warp_setup
+echo done
+"""
+    r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env={**os.environ})
+    syslog = (t / "systemctl.log").read_text() if (t / "systemctl.log").exists() else ""
+    st = (t / "warp_setup.status").read_text() if (t / "warp_setup.status").exists() else ""
+    leftovers = [p.name for p in d.iterdir() if p.name.startswith(".dl.")]
+    return r, d, syslog, st, leftovers
+
+
+@test
+def warp_upgrades_old_binaries_after_hash_check_and_restarts():
+    """와프 최신판 (2026-12-21 오너 '최신판 바로'): 깔린 판이 정한 버전이 아니면 받아서 해시 확인 후 바꾸고 다시 켠다."""
+    import tempfile
+    r, d, syslog, st, left = _warp_run(tempfile.mkdtemp(), installed="1.0.9", payload_ok=True, good_sha=True)
+    assert r.returncode == 0 and "done" in r.stdout, (r.stdout, r.stderr)
+    assert "version 7.7.7" in (d / "wireproxy").read_text()
+    assert "NEWWGCF" in (d / "wgcf").read_text() and (d / ".wgcf_version").read_text().strip() == "7.7.7"
+    assert "SYSTEMCTL restart sodam-warp" in syslog, syslog
+    assert st.startswith("warp_ok"), st
+    assert not left, f"임시 폴더가 남음 {left}"
+
+
+@test
+def warp_keeps_old_binaries_when_hash_is_wrong_or_download_fails():
+    """해시가 틀리거나 받기가 실패하면 예전 판으로 계속 — 노래 길이 끊기지 않게. 다시 켜지도 않는다."""
+    import tempfile
+    for good, ok in ((False, True), (True, False)):
+        r, d, syslog, st, left = _warp_run(tempfile.mkdtemp(), installed="1.0.9", payload_ok=ok, good_sha=good)
+        assert r.returncode == 0 and "done" in r.stdout, (r.stdout, r.stderr)
+        assert "version 1.0.9" in (d / "wireproxy").read_text() and "OLDWGCF" in (d / "wgcf").read_text()
+        assert "SYSTEMCTL restart" not in syslog, syslog
+        assert st.startswith("warp_ok"), st
+        assert not left, f"임시 폴더가 남음 {left}"
+
+
+@test
+def warp_with_nothing_installed_and_no_download_reports_failure():
+    import tempfile
+    r, d, syslog, st, left = _warp_run(tempfile.mkdtemp(), installed=None, payload_ok=False, good_sha=True)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "fail_wireproxy" in st, st
+    assert not left
+
+
+@test
+def warp_pinned_versions_point_at_current_repos():
+    from pathlib import Path
+    up = (Path(__file__).resolve().parent.parent / "deploy" / "update.sh").read_text()
+    assert "github.com/windtf/wireproxy" in up and "whyvl/wireproxy" not in up
+    assert "WIREPROXY_VER=1.1.3" in up and "WGCF_VER=2.3.1" in up
+    import re
+    for k in ("WIREPROXY_SHA", "WGCF_SHA"):
+        assert re.search(rf"^{k}=[0-9a-f]{{64}}$", up, re.M), k
 
 
 def _voice_db(clone, open_call: bool, started_ago: int = 60):

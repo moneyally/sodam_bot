@@ -195,27 +195,62 @@ diag_setup() {
 # 끄기: systemctl disable --now sodam-sshws (다음 배포 때 다시 켜지지 않게 하려면 deploy/sodam-sshws.service 를 지우고 배포)
 # 🎵 노래 받기 우회 길 (Cloudflare WARP → wireproxy SOCKS5 127.0.0.1:40000). 프로그램은 고정 버전·해시 확인, WARP 무료 계정은 처음 한 번 등록.
 WARP_DIR=${WARP_DIR:-/opt/sodam-warp}
-WGCF_URL=https://github.com/ViRb3/wgcf/releases/download/v2.2.29/wgcf_2.2.29_linux_amd64
-WIREPROXY_URL=https://github.com/whyvl/wireproxy/releases/download/v1.0.9/wireproxy_linux_amd64.tar.gz
+# 버전을 올리면 해시도 같이 (서버에서 받아 sha256sum 으로 잰 값). 깔린 판이 다르면 warp_fetch 가 새로 받아 바꾼다.
+# 2026-12-21: wgcf 2.2.29→2.3.1, wireproxy 1.0.9→1.1.3 (저장소가 whyvl → windtf 로 옮김). 서버에서 지금 설정 그대로 warp=on·새 계정 등록 확인.
+WGCF_VER=2.3.1
+WGCF_URL=https://github.com/ViRb3/wgcf/releases/download/v${WGCF_VER}/wgcf_${WGCF_VER}_linux_amd64
+WGCF_SHA=4fb7a136aa470ece11d17949c7db07b040ec9c604742dc8680bcf1889f85d0c8
+WIREPROXY_VER=1.1.3
+WIREPROXY_URL=https://github.com/windtf/wireproxy/releases/download/v${WIREPROXY_VER}/wireproxy_linux_amd64.tar.gz
+WIREPROXY_SHA=e88c1d090740373fc606c1bafd81d9a5eadc642cce5667616e20e9d7a444f51c
 # 길 두 개 (2026-10-09): WARP 계정 둘 = 따로 도는 터널 둘 → 한쪽 프로그램이 죽거나 막혀도 다른 길로 (코드가 지난번에 된 길부터).
 # 나가는 IP 는 Cloudflare 가 정해서 같을 수도 있음 → 상태 파일에 두 길의 IP 를 남김.
+# warp_fetch <폴더>: wireproxy·wgcf 가 정한 버전이 아니면 받아서 해시를 확인하고 바꾼다 (같은 폴더 안 임시 파일 →
+# mv 로 한 번에 바꿔서 도는 중인 프로그램과 안 부딪힘). 바꿨으면 WARP_NEW=1. 받기·해시가 틀리면 예전 판을 그대로 쓰고,
+# 예전 판도 없을 때만 실패. wgcf 는 버전 명령이 없어서 .wgcf_version 에 적어 둔다.
+warp_fetch() {
+    local dir=$1 tmp
+    WARP_NEW=0
+    if ! "$dir/wireproxy" --version 2>/dev/null | grep -qF "version $WIREPROXY_VER"; then
+        tmp=$(mktemp -d "$dir/.dl.XXXXXX")
+        if curl -fsSL --max-time 120 -o "$tmp/wp.tgz" "$WIREPROXY_URL" \
+            && printf '%s  %s\n' "$WIREPROXY_SHA" "$tmp/wp.tgz" | sha256sum -c --quiet - >/dev/null 2>&1 \
+            && tar xzf "$tmp/wp.tgz" -C "$tmp" wireproxy; then
+            chmod 755 "$tmp/wireproxy" && mv -f "$tmp/wireproxy" "$dir/wireproxy" && WARP_NEW=1
+            log "warp: $dir wireproxy $WIREPROXY_VER 로 바꿈"
+        elif [ -x "$dir/wireproxy" ]; then
+            log "warp: $dir wireproxy $WIREPROXY_VER 받기·해시 실패 → 깔린 판으로 계속"
+        else
+            rm -rf "$tmp"; return 1
+        fi
+        rm -rf "$tmp"
+    fi
+    if [ "$(cat "$dir/.wgcf_version" 2>/dev/null)" != "$WGCF_VER" ]; then
+        tmp=$(mktemp -d "$dir/.dl.XXXXXX")
+        if curl -fsSL --max-time 120 -o "$tmp/wgcf" "$WGCF_URL" \
+            && printf '%s  %s\n' "$WGCF_SHA" "$tmp/wgcf" | sha256sum -c --quiet - >/dev/null 2>&1; then
+            chmod 755 "$tmp/wgcf" && mv -f "$tmp/wgcf" "$dir/wgcf" && echo "$WGCF_VER" > "$dir/.wgcf_version"
+            log "warp: $dir wgcf $WGCF_VER 로 바꿈"
+        elif [ -x "$dir/wgcf" ]; then
+            log "warp: $dir wgcf $WGCF_VER 받기·해시 실패 → 깔린 판으로 계속"
+        else
+            rm -rf "$tmp"; return 2
+        fi
+        rm -rf "$tmp"
+    fi
+    return 0
+}
+
 warp_one() {   # warp_one <유닛 이름> <폴더> <포트>
-    local unit=$1 dir=$2 port=$3
+    local unit=$1 dir=$2 port=$3 rc=0
     [ -f "$APP_DIR/deploy/$unit.service" ] || return 1
     mkdir -p "$dir" && chmod 755 "$dir"
-    if [ ! -x "$dir/wireproxy" ]; then
-        if [ -x "$WARP_DIR/wireproxy" ] && [ "$dir" != "$WARP_DIR" ]; then cp "$WARP_DIR/wireproxy" "$dir/wireproxy"
-        else curl -fsSL --max-time 120 "$WIREPROXY_URL" | tar xz -C "$dir" wireproxy \
-            || { log "warp: $unit wireproxy 받기 실패 (노래는 다른 길·예전 방식)"; WARP_ST="$WARP_ST $unit=fail_wireproxy"; return 1; }
-        fi
-    fi
+    warp_fetch "$dir" || rc=$?
+    case $rc in
+        1) log "warp: $unit wireproxy 받기 실패 (노래는 다른 길·예전 방식)"; WARP_ST="$WARP_ST $unit=fail_wireproxy"; return 1 ;;
+        2) log "warp: $unit wgcf 받기 실패"; WARP_ST="$WARP_ST $unit=fail_wgcf"; return 1 ;;
+    esac
     if [ ! -s "$dir/wgcf-profile.conf" ]; then
-        if [ ! -x "$dir/wgcf" ]; then
-            if [ -x "$WARP_DIR/wgcf" ] && [ "$dir" != "$WARP_DIR" ]; then cp "$WARP_DIR/wgcf" "$dir/wgcf"
-            else { curl -fsSL --max-time 120 -o "$dir/wgcf" "$WGCF_URL" && chmod +x "$dir/wgcf"; } \
-                || { log "warp: $unit wgcf 받기 실패"; WARP_ST="$WARP_ST $unit=fail_wgcf"; return 1; }
-            fi
-        fi
         (cd "$dir" && { [ -s wgcf-account.toml ] || ./wgcf register --accept-tos >/dev/null 2>&1; } && ./wgcf generate >/dev/null 2>&1) \
             || { log "warp: $unit WARP 등록 실패"; WARP_ST="$WARP_ST $unit=fail_register"; return 1; }
     fi
@@ -225,7 +260,9 @@ warp_one() {   # warp_one <유닛 이름> <폴더> <포트>
         cp "$APP_DIR/deploy/$unit.service" "$UNIT_DIR/" && $SYSTEMCTL daemon-reload
     fi
     $SYSTEMCTL is-enabled -q "$unit" 2>/dev/null || $SYSTEMCTL enable -q "$unit"
-    $SYSTEMCTL is-active -q "$unit" 2>/dev/null || $SYSTEMCTL restart "$unit"
+    # 새 판으로 바꿨으면 다시 켠다 (몇 초 끊김 — 배포는 노래 중엔 미뤄지고, 노래 받기는 다른 길로 다시 해 봄).
+    if [ "$WARP_NEW" = 1 ]; then $SYSTEMCTL restart "$unit"
+    else $SYSTEMCTL is-active -q "$unit" 2>/dev/null || $SYSTEMCTL restart "$unit"; fi
     sleep 3
     local trace
     trace=$(curl -s --max-time 15 -x "socks5h://127.0.0.1:$port" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null || true)
