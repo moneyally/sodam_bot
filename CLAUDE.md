@@ -1136,6 +1136,8 @@ Codex(chatgpt-codex-connector)가 PR 리뷰로 남긴 **미해결(is_resolved=fa
   `run_all.py --jobs 2`(무거운 모듈 HEAVY 를 두 묶음에 고르게, 동시에 돌 때만 실패한 모듈은 혼자 한 번 더 — 그래도 실패면 실패) · CPUQuota 150% ·
   requirements.txt 가 지난 설치 성공(data/requirements.installed sha256)과 같으면 pip 건너뜀 · 새 커밋 없을 때 설치 재시도는 10분에 한 번(data/update.retry).
   새 무거운 테스트(그림·영상 렌더 수십 초)를 만들면 run_all.HEAVY 에 대략 초를 넣을 것.
+  **묶음 출력은 파이프 말고 임시 파일로** (2026-12-22 서버 실측: 파이프면 1번 묶음을 기다리는 동안 2번 묶음이 통(64KB)이 차 `pipe_write` 에서 멈춤 → 사실상 한 줄로 돌아 배포 시험 70분↑. tests/test_run_all.py groups_really_run_at_the_same_time_*).
+  **`time.monotonic()` 쿨다운은 '기록 없음'을 0 으로 보지 말 것** — monotonic 은 기계가 켜진 뒤 초라 재부팅 직후 그 간격 동안 막힘 (자리비움 안내가 재부팅 뒤 10분 안 나가던 것, test_away works_right_after_machine_boot).
   (claude/button-panels 에 푸시 → PR → main 머지.) 확인은 텔레그램 오너 알림 '▶️ 소담 시작 (버전 …)'.
 - **📢 배포 공지 (오너 결정 2026-11-16, 다른 봇들처럼)**: 사용자(대표님들)에게 보일 **새 기능·고침**을 배포(서버 반영 확인)한 뒤, **소담 봇 공지채널**
   (@sodam_33 = `t.me/sodam_33`, chat_id -1004315310264, 소담봇이 관리자·can_post 실측 2026-11-16)에 공지를 올린다. 올리기 = ssh 로 서버 `/opt/sodam/.env`

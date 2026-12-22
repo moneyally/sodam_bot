@@ -19,7 +19,7 @@ AWAY, CALLER, OTHER = 5, 40, 41
 
 
 async def world():
-    away._away_at = 0.0
+    away._away_at = None
     away._away.clear()
     away._pinged.clear()
     db = await make_db()
@@ -59,6 +59,23 @@ async def calling_away_person_posts_notice():
     assert len(p) == 1 and "자리비움" in p[0] and "자러 가요" in p[0], p
     # 쪽지함에 기록됨
     assert await db._one("SELECT 1 FROM away_pings WHERE user_id=? AND caller_id=?", (AWAY, CALLER))
+
+
+@test
+async def works_right_after_machine_boot():
+    """monotonic 은 켜진 뒤 초 — 재부팅 직후(5초)에도 처음 부르면 안내, 같은 사람 재호출은 쿨다운.
+    (예전: 기록 없음=0.0 으로 봐서 켠 지 10분 안엔 안내 0건, 캐시 30초 안엔 자리비움 목록도 안 읽힘)"""
+    import time as real
+    db, svc, bot = await world()
+    old = away.time
+    away.time = SimpleNamespace(monotonic=lambda: 5.0, time=real.time)
+    try:
+        await away.set_away(db, AWAY, "자리비운님", "자러 가요")
+        await away.on_group_message(svc, bot, call_by_reply(CALLER, AWAY), 0)
+        await away.on_group_message(svc, bot, call_by_reply(CALLER, AWAY, mid=102), 0)
+    finally:
+        away.time = old
+    assert len(posts(bot)) == 1, posts(bot)
 
 
 @test
