@@ -11,6 +11,7 @@ import asyncio
 import importlib
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -75,12 +76,19 @@ def run_one(modules: list[str]) -> tuple[int, str]:
 
 def parallel(names: list[str], jobs: int) -> int:
     t0 = time.monotonic()
-    procs = [(g, subprocess.Popen([*CMD, *g], stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT, text=True)) for g in split(names, jobs)]
+    # 출력은 파이프가 아니라 임시 파일로: 파이프면 앞 묶음을 기다리는 동안 뒤 묶음이 통(64KB)이 차서
+    # 멈춤 → 사실상 한 줄로 돌아 서버 배포 시험이 2배 느려졌음 (2026-12-22 서버 실측 pipe_write).
+    procs = []
+    for g in split(names, jobs):
+        f = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
+        procs.append((g, f, subprocess.Popen([*CMD, *g], stdout=f, stderr=subprocess.STDOUT)))
     suspect: list[str] = []
     allout = ""
-    for g, p in procs:
-        out, _ = p.communicate()
+    for g, f, p in procs:
+        p.wait()
+        f.seek(0)
+        out = f.read()
+        f.close()
         allout += out
         print(out, end="")
         bad = failed_modules(out)

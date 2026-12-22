@@ -53,18 +53,18 @@ def _is_away_cmd(text: str) -> bool:
     return t[1:].split()[0].split("@")[0].lower() in _CMD_WORDS
 
 _away: set[int] = set()
-_away_at = 0.0
+_away_at: float | None = None   # None = 아직 안 읽음 (0.0 기준이면 켠 지 CACHE_TTL 안엔 안 읽혔음)
 _pinged: dict[tuple[int, int], float] = {}   # (부른 사람, 자리비운 사람) → monotonic ts
 
 
 def _invalidate() -> None:
     global _away_at
-    _away_at = 0.0
+    _away_at = None
 
 
 async def _ensure(db) -> set[int]:
     global _away, _away_at
-    if time.monotonic() - _away_at > CACHE_TTL:
+    if _away_at is None or time.monotonic() - _away_at > CACHE_TTL:
         _away_at = time.monotonic()
         _away = {r["user_id"] for r in await db._all("SELECT user_id FROM away")}
     return _away
@@ -130,7 +130,9 @@ async def on_group_message(svc, bot, msg, role) -> None:
         if tid not in away or tid == uid:
             continue
         key = (uid or 0, tid)
-        if now - _pinged.get(key, 0.0) < COOLDOWN:
+        # 처음 부른 사람은 바로 안내 — monotonic 은 기계가 켜진 뒤 초라 .get(key, 0.0) 이면
+        # 재부팅 뒤 COOLDOWN(10분) 동안 아무도 안내를 못 받았음 (2026-12-22 재부팅 직후 시험에서 잡힘)
+        if key in _pinged and now - _pinged[key] < COOLDOWN:
             continue
         row = await get_away(db, tid)
         if row is None:

@@ -32,6 +32,13 @@ for m in sys.argv[2:]:
         (d / m).touch(); print("Traceback: boom"); sys.exit(2)
     if m.startswith("flaky") and not (d / m).exists():
         (d / m).touch(); print(f"FAIL {m}_case: timing"); bad += 1
+    elif m.startswith("big"):
+        print("x" * 300_000); (d / "big_done").touch(); print(f"PASS {m}_case")
+    elif m.startswith("wait"):
+        import time; t = time.time()
+        while not (d / "big_done").exists() and time.time() - t < 8:
+            time.sleep(0.05)
+        print(f"PASS {m}_case" if (d / "big_done").exists() else f"FAIL {m}_case: 뒤 묶음이 멈춤"); bad += 0 if (d / "big_done").exists() else 1
     elif m.startswith("broken"):
         print(f"FAIL {m}_case: real bug"); bad += 1
     else:
@@ -89,6 +96,15 @@ def real_failure_still_fails_with_fail_line():
     assert code == 1, out
     assert "FAIL broken_b (혼자 다시 돌려도 실패)" in out and "또 실패" in out
     assert out.rstrip().endswith("실패 1개 모듈")
+
+
+@test
+def groups_really_run_at_the_same_time_even_with_big_output():
+    """2026-12-22 서버 실측: 출력이 파이프면 앞 묶음을 기다리는 동안 뒤 묶음이 통이 차서 멈춤(pipe_write)
+    → 사실상 한 줄로 돌아 배포 시험 70분. 앞 묶음(wait)은 뒤 묶음(big, 출력 300KB)이 끝나야 통과."""
+    assert ra.split(["wait_a", "big_b"], 2) == [["wait_a"], ["big_b"]]
+    code, out = _fake(["wait_a", "big_b"])
+    assert code == 0 and "다시 돌린 모듈 0개" in out, out[-500:]
 
 
 @test
