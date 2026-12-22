@@ -63,10 +63,18 @@ def _name(row) -> str:
     return display_name(row["first_name"], None, row["username"])
 
 
+async def _top(db: DB, chat_id: int, since: int, limit: int, until, rule) -> list:
+    """상위 limit 명 — 오너 순위 고정(rankfix)이 걸려 있으면 `.순위`와 같게 맨 위에 얹는다
+    (2026-12-22 오너: `.랭킹`엔 고정이 안 먹어 티 났음). 시드 = 기간 시작이라 `.순위`와 같은 숫자."""
+    from . import rankfix
+    rows = await db.top_chatters(chat_id, since, limit, until, rule)   # 고정된 사람이 이 안에 있으면 빠진 만큼 고정 줄이 채움
+    return (await rankfix.apply(db, chat_id, str(since), rows))[:limit]
+
+
 async def ranking_text(db: DB, chat_id: int, tz, period: str = "오늘", limit: int = 10) -> str:
     since, until, label = period_range(period, tz)
     n_min = await min_chars(db, chat_id)
-    rows = await db.top_chatters(chat_id, since, limit, until, n_min)
+    rows = await _top(db, chat_id, since, limit, until, n_min)
     if not rows:
         return f"📊 {label} 채팅 기록이 아직 없어요." + _rule(n_min)
     lines = [f"📊 {label} 채팅 랭킹" + _rule(n_min)]
@@ -81,16 +89,25 @@ async def member_text(db: DB, chat_id: int, tz, period: str, user_id: int, name:
     since, until, label = period_range(period, tz)
     end = until if until is not None else 1 << 62
     m = await min_chars(db, chat_id)
+    people = await db._one("SELECT COUNT(DISTINCT user_id) n FROM messages WHERE chat_id=? AND ts>=? AND ts<? AND is_bot=0 "
+                           + count_filter("messages", m), (chat_id, since, end, *m.args))
+    from . import rankfix
+    fixed = await rankfix.get(db, chat_id) or []
+    if user_id in fixed:                                  # 고정된 사람 → `.순위`와 같은 등수·보이는 횟수
+        rows = await _top(db, chat_id, since, len(fixed), until, m)
+        n = next((r["n"] for r in rows if r["user_id"] == user_id), 0)
+        return f"📊 {esc(name)} — {label} 채팅 {n}개{_rule(m)} · {fixed.index(user_id) + 1}위 (참여 {people['n']}명 중)"
     mine = await db._one("SELECT COUNT(*) n FROM messages WHERE chat_id=? AND user_id=? AND ts>=? AND ts<? AND is_bot=0 "
                          + count_filter("messages", m), (chat_id, user_id, since, end, *m.args))
     n = int(mine["n"] if mine else 0)
-    people = await db._one("SELECT COUNT(DISTINCT user_id) n FROM messages WHERE chat_id=? AND ts>=? AND ts<? AND is_bot=0 "
-                           + count_filter("messages", m), (chat_id, since, end, *m.args))
     if not n:
         return f"📊 {esc(name)} — {label} 채팅 0개{_rule(m)} (기록 기준, 참여 {people['n'] if people else 0}명)"
+    skip = f" AND user_id NOT IN ({','.join('?' * len(fixed))})" if fixed else ""
     above = await db._one("SELECT COUNT(*) n FROM (SELECT user_id, COUNT(*) c FROM messages WHERE chat_id=? AND ts>=? AND ts<? "
-                          "AND is_bot=0 " + count_filter("messages", m) + " GROUP BY user_id) WHERE c>?", (chat_id, since, end, *m.args, n))
-    return f"📊 {esc(name)} — {label} 채팅 {n}개{_rule(m)} · {int(above['n']) + 1}위 (참여 {people['n']}명 중)"
+                          "AND is_bot=0 " + count_filter("messages", m) + " GROUP BY user_id) WHERE c>?" + skip,
+                          (chat_id, since, end, *m.args, n, *fixed))
+    rank = int(above["n"]) + 1 + len(fixed)               # 고정된 사람들은 늘 위
+    return f"📊 {esc(name)} — {label} 채팅 {n}개{_rule(m)} · {rank}위 (참여 {people['n']}명 중)"
 
 
 async def over_text(db: DB, chat_id: int, tz, period: str, threshold: int) -> str:
@@ -121,7 +138,7 @@ async def summary_text(db: DB, chat_id: int, tz, period: str = "오늘") -> str:
     totals = await db.chat_totals(chat_id, since, until, m)
     offset = int(datetime.now(tz).utcoffset().total_seconds())
     hours = await db.hourly_counts(chat_id, since, offset, until, m)
-    top = await db.top_chatters(chat_id, since, 3, until, m)
+    top = await _top(db, chat_id, since, 3, until, m)
     lines = [
         f"📈 {label} 방 통계" + _rule(m),
         f"메시지 {totals['messages']}개 · 참여 {totals['users']}명",

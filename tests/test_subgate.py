@@ -10,7 +10,7 @@ from fake_llm import Room  # noqa: E402
 from fakes import FakeQuery, fake_user, runner  # noqa: E402
 from telegram.error import BadRequest  # noqa: E402
 
-from sodam import handlers, hooks, menu, subgate  # noqa: E402
+from sodam import handlers, hooks, menu, raid, subgate  # noqa: E402
 from sodam.panels import subgate as subgate_panel  # noqa: E402
 
 test, run_all = runner()
@@ -22,6 +22,7 @@ SUBS = {"@wh_channel": set()}
 async def room(**settings):
     subgate._ok.clear()
     subgate._nag.clear()
+    raid._joins.clear()   # 시험마다 같은 방 번호라 입장이 쌓이면 '대량 입장 방어'가 켜진다
     r = await Room().open(admins=(BOSS.id,), settings={"captcha_enabled": False, "recent_account_captcha": False,
                                                       "greet_enabled": False, "subgate_mode": "on",
                                                       "subgate_channel": "@wh_channel", **settings})
@@ -177,6 +178,37 @@ async def turning_off_releases_everyone_blocked():
     n = sum(1 for c in r.bot.calls if c[0] == "restrict" and c[2] == NEW.id)
     await subgate.release_tick(r.svc, r.bot)
     assert sum(1 for c in r.bot.calls if c[0] == "restrict" and c[2] == NEW.id) == n, "한 번만 복구"
+
+
+@test
+async def changing_channel_releases_people_blocked_for_the_old_channel():
+    # 2026-12-22 백악관: 채널을 바꿨는데 12-16 에 예전 채널로 막힌 사람이 그대로 뮤트였다.
+    # 막힌 사람은 글을 못 써서 새 채널 안내를 영영 못 보고, 예전 카드는 예전 채널로 안내한다.
+    SUBS["@wh_channel"] = set()
+    r = await room()
+    await join(r, NEW)
+    row = await r.db._one("SELECT channel FROM subgate_blocked WHERE user_id=?", (NEW.id,))
+    assert row["channel"] == "@wh_channel", "어느 채널로 막았는지 기록"
+    # 칸이 생기기 전에 막힌 사람 (관리 기록만 있음)
+    OLD = fake_user(777001, "옛사람")
+    await r.db._write("INSERT INTO subgate_blocked(chat_id, user_id, ts) VALUES(?, ?, ?)", (r.CHAT, OLD.id, 1))
+    await r.db.log_mod(r.CHAT, None, OLD.id, "subgate", "채널 @wh_channel 구독 전 채팅 금지")
+    # 채널이 같으면 아무도 안 풂
+    await subgate.release_tick(r.svc, r.bot)
+    assert await r.db._one("SELECT 1 AS x FROM subgate_blocked WHERE user_id=?", (NEW.id,))
+    assert await r.db._one("SELECT 1 AS x FROM subgate_blocked WHERE user_id=?", (OLD.id,))
+    # 새 채널로 바꾸면 예전 채널로 막힌 두 사람 다 풂
+    await r.db.set_setting(r.CHAT, "subgate_channel", "@new_channel")
+    await subgate.release_tick(r.svc, r.bot)
+    for u in (NEW, OLD):
+        assert any(c[0] == "restrict" and c[2] == u.id and c[3].can_send_messages for c in r.bot.calls), u.id
+        assert not await r.db._one("SELECT 1 AS x FROM subgate_blocked WHERE user_id=?", (u.id,)), u.id
+    assert await r.db._one("SELECT 1 AS x FROM mod_log WHERE chat_id=? AND action='subgate_rechannel'", (r.CHAT,))
+    # 새 채널로 막은 사람은 그대로 (구독으로 풀어야)
+    await r.db._write("INSERT INTO subgate_blocked(chat_id, user_id, ts, channel) VALUES(?, ?, ?, ?)",
+                      (r.CHAT, 777002, 1, "@new_channel"))
+    await subgate.release_tick(r.svc, r.bot)
+    assert await r.db._one("SELECT 1 AS x FROM subgate_blocked WHERE user_id=?", (777002,)), "지금 채널은 안 풂"
 
 
 @test

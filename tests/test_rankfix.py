@@ -3,7 +3,10 @@
 python tests/run_all.py rankfix
 
 뮤테이션:
- 1) chatrank.standings 에서 `_apply_fixed` 호출 줄 빼기 → fixed_on_top FAIL
+ 1) chatrank.standings 에서 `rankfix.apply` 호출 줄 빼기 → fixed_on_top FAIL
+ 5) stats._top 에서 `rankfix.apply` 빼기 → ranking_command_shows_the_same_fixed_order_and_counts FAIL
+ 6) stats.member_text 의 `+ len(fixed)` 빼기 → ai_member_count_and_stats_follow_the_fix FAIL
+ 7) chatrank.my_place 의 `_not_in(fixed)` 빼기 → my_place_does_not_count_a_fixed_person_twice FAIL
  2) rankfix.display_counts 에서 `v = real_max` → `v = 0` → counts_beat_real FAIL
  3) chatrank.my_place 에서 `rank += len(...)` 빼기 → real_user_pushed_down FAIL
  4) rankfix.get 에서 `until` 만료 검사 빼기 → expired_no_override FAIL
@@ -134,6 +137,59 @@ async def respects_top_limit():
     await rankfix.set_fixed(e.db, ROOM, [KA.id, JA.id, PI.id], 30)
     _, _, rows = await cr.standings(e.svc, ROOM, cr.Cfg(top=3))
     assert len(rows) == 3 and [r["user_id"] for r in rows] == [KA.id, JA.id, PI.id]
+
+
+@test
+async def ranking_command_shows_the_same_fixed_order_and_counts():
+    """2026-12-22 오너 '랭킹엔 안 뜨고 순위엔 뜨는 거?': `.랭킹`도 고정이 맨 위, 숫자는 `.순위`와 같음."""
+    from sodam import stats
+    e = await setup()
+    await rankfix.set_fixed(e.db, ROOM, [KA.id, JA.id], 30)
+    _, _, rows = await cr.standings(e.svc, ROOM, cr.Cfg(top=5), "today")
+    txt = await stats.ranking_text(e.db, ROOM, e.svc.cfg.tz, "오늘", 5)
+    lines = txt.splitlines()[1:]
+    assert "카츄" in lines[0] and f"{rows[0]['n']}개" in lines[0], txt
+    assert "자이" in lines[1] and f"{rows[1]['n']}개" in lines[1], txt
+    assert "실제1등" in lines[2] and "120개" in lines[2], txt
+    assert len(lines) == 5, txt                                 # 고정 2명 + 실제 3명 (5명 꽉 채움)
+    assert txt.count("카츄") == 1, txt                          # 실제 줄(3개)이 또 나오지 않음
+
+
+@test
+async def ai_member_count_and_stats_follow_the_fix():
+    """AI 채팅 집계(member_text)·`.통계` TOP3 도 같은 고정: 카츄 1위·보이는 숫자, 실제 1등은 고정 수만큼 아래."""
+    from sodam import stats
+    e = await setup()
+    await rankfix.set_fixed(e.db, ROOM, [KA.id, JA.id], 30)
+    _, _, rows = await cr.standings(e.svc, ROOM, cr.Cfg(top=5), "today")
+    ka = await stats.member_text(e.db, ROOM, e.svc.cfg.tz, "오늘", KA.id, "카츄")
+    assert f"{rows[0]['n']}개" in ka and "1위" in ka, ka
+    a = await stats.member_text(e.db, ROOM, e.svc.cfg.tz, "오늘", A.id, "실제1등")
+    assert "120개" in a and "3위" in a, a                       # 실제 1등 → 고정 2명 아래
+    b = await stats.member_text(e.db, ROOM, e.svc.cfg.tz, "오늘", B_.id, "실제2등")
+    assert "4위" in b, b
+    summ = await stats.summary_text(e.db, ROOM, e.svc.cfg.tz, "오늘")
+    top3 = next(x for x in summ.splitlines() if x.startswith("TOP3"))
+    assert top3.index("카츄") < top3.index("자이") < top3.index("실제1등"), summ
+
+
+@test
+async def ranking_unchanged_without_fix():
+    """고정이 없으면 `.랭킹`은 예전 그대로 실제 순서."""
+    from sodam import stats
+    e = await setup()
+    txt = await stats.ranking_text(e.db, ROOM, e.svc.cfg.tz, "오늘", 3)
+    lines = txt.splitlines()[1:]
+    assert "실제1등" in lines[0] and "120개" in lines[0] and "실제2등" in lines[1], txt
+
+
+@test
+async def my_place_does_not_count_a_fixed_person_twice():
+    """고정된 사람이 실제로도 나보다 많이 쳤으면 '내 위'에 두 번 세지 않는다 (예전엔 한 칸 더 밀렸음)."""
+    e = await setup()
+    await rankfix.set_fixed(e.db, ROOM, [A.id], 30)             # 실제 1등(120)을 고정 1등으로
+    r, n = await cr.my_place(e.svc, ROOM, B_.id, cr.Cfg(top=5))
+    assert (r, n) == (2, 80), (r, n)
 
 
 if __name__ == "__main__":
