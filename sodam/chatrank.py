@@ -17,6 +17,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+from . import rankfix
 from .db import register_schema
 from .util import display_name, esc, html_balanced, html_plain, name_key, period_range
 
@@ -422,6 +423,7 @@ async def standings(svc, chat_id: int, cfg: Cfg, period: str | None = None, bot=
     from . import stats
     key = period or cfg.period
     since, until, date = span(key, svc.cfg.tz)
+    start = since                                        # 고정 숫자 시드 (`.랭킹`과 같은 숫자가 보이게, 초기화 전 시작)
     since = cut_reset(since, until, cfg.reset_at)      # 🔄 채팅 수 초기화 뒤 글만 (그 기간 끝나기 전에 한 초기화만)
     rule = await stats.min_chars(svc.db, chat_id)
     extra = 10 if cfg.no_admin else 0
@@ -440,33 +442,9 @@ async def standings(svc, chat_id: int, cfg: Cfg, period: str | None = None, bot=
         except Exception:
             admins = set()
         rows = [r for r in rows if r["user_id"] not in admins]
-    rows = await _apply_fixed(svc, chat_id, cfg, key, date, rows)   # 🏆 순위 고정 지정(오너) — 집계는 그대로, 보일 때만 상단 고정
+    rows = await rankfix.apply(svc.db, chat_id, str(start), rows, cfg.top)   # 🏆 순위 고정 지정(오너) — 집계는 그대로, 보일 때만 상단 고정
     rows = rows[:cfg.top]
     return label(key, svc.cfg.tz), date, rows
-
-
-async def _apply_fixed(svc, chat_id: int, cfg: Cfg, key: str, date: str, rows: list) -> list:
-    """오너가 지정한 1~N등을 상단에 고정 (sodam/rankfix.py). 보이는 횟수는 그날 실제 1등보다 자동으로
-    조금 높게 (날짜 시드로 당일 고정). 실제 사람들은 그 아래로 밀린다. 안 걸려 있으면 그대로."""
-    from . import rankfix
-    ids = await rankfix.get(svc.db, chat_id)
-    if not ids:
-        return rows
-    ids = ids[:cfg.top]
-    rest = [r for r in rows if r["user_id"] not in ids]      # 겹치면 실제 쪽 빼고 고정 쪽으로
-    real_max = rest[0]["n"] if rest else 0                   # rows 는 횟수 내림차순
-    counts = rankfix.display_counts(chat_id, f"{key}:{date}", len(ids), real_max)
-    info = {}
-    if ids:
-        ph = ",".join("?" * len(ids))
-        for u in await svc.db._all(f"SELECT user_id, username, first_name FROM users WHERE user_id IN ({ph})", tuple(ids)):
-            info[u["user_id"]] = u
-    synth = []
-    for i, uid in enumerate(ids):
-        u = info.get(uid)
-        synth.append({"user_id": uid, "n": counts[i],
-                      "username": (u["username"] if u else None), "first_name": (u["first_name"] if u else "")})
-    return synth + rest
 
 
 async def my_place(svc, chat_id: int, user_id: int, cfg: Cfg, period: str | None = None) -> tuple[int, int]:
@@ -495,12 +473,17 @@ async def my_place(svc, chat_id: int, user_id: int, cfg: Cfg, period: str | None
                               "LEFT JOIN rank_user_reset r ON r.chat_id=messages.chat_id AND r.user_id=messages.user_id "
                               "WHERE messages.chat_id=? AND messages.ts>=? AND messages.ts<? AND messages.is_bot=0 "
                               "AND (r.reset_at IS NULL OR r.reset_at >= ? OR messages.ts >= r.reset_at) " + count_filter("messages", m)
-                              + " GROUP BY messages.user_id) WHERE c>?",
-                              (chat_id, since, end, end, *m.args, n))
+                              + " GROUP BY messages.user_id) WHERE c>?" + _not_in(fixed),
+                              (chat_id, since, end, end, *m.args, n, *(fixed or ())))
     rank = int(above["n"]) + 1
     if fixed:                             # 고정 지정이 걸려 있으면 일반 사람은 그 수만큼 아래로 밀림
         rank += len([u for u in fixed if u != user_id])
     return rank, n
+
+
+def _not_in(ids) -> str:
+    """고정 명단은 '내 위' 실제 수에서 뺀다 (따로 len 만큼 더하므로 두 번 세지 않게)."""
+    return f" AND user_id NOT IN ({','.join('?' * len(ids))})" if ids else ""
 
 
 def _prev(key: str | None, tz, now: float | None = None) -> tuple[str, str] | None:

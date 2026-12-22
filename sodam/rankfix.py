@@ -9,8 +9,10 @@ savage 와 같은 꼴: 방 설정(settings)이 아니라 chat_state 에 숨긴�
 AI change_setting·📊 꾸미기 어디에도 안 뜨고 **대화 속 어떤 지시문(인젝션)으로도 못 켜고 못 끈다**.
 오너가 `.순위고정 @a @b @c [일수]` 명령으로만 (commands.c_rankfix). 기간 지나면 자동 해제.
 
-적용: chatrank.standings 가 rows 를 돌려주기 직전에 _apply(), my_place 도 같이. 자정 시상식은
-panels/chatrank.award 가 standings 를 타므로 기록(rank_awards)에도 그대로 들어간다.
+적용: 모든 채팅 순위가 apply() 하나를 지난다 — `.순위`·`.나`·미니앱·자정 시상식(chatrank.standings·my_place)
+과 `.랭킹`·`.통계` TOP3·AI 채팅 집계(stats.ranking_text·summary_text·member_text). 2026-12-22 오너: 예전엔 `.순위`
+쪽만 고정이 먹어서 `.랭킹`을 치면 실제 순위가 보여 고정이 티 났음 → 어디서 봐도 같은 순위.
+보이는 횟수의 시드는 기간 시작 시각이라 `.랭킹 오늘`과 `.순위`(오늘)가 같은 숫자를 보인다.
 """
 from __future__ import annotations
 
@@ -87,3 +89,23 @@ def display_counts(chat_id: int, date_key: str, n: int, real_max: int) -> list[i
         v += gap + 2 + jit
         counts[i] = v
     return counts
+
+
+async def apply(db: DB, chat_id: int, seed: str, rows: list, top: int | None = None) -> list:
+    """rows(횟수 내림차순, user_id·n·username·first_name) 맨 위에 고정 명단을 얹는다. 안 걸려 있으면 그대로.
+    고정된 사람의 실제 줄은 빼고(겹침 방지), 보이는 횟수는 남은 사람 중 1등보다 조금 높게 (display_counts)."""
+    ids = await get(db, chat_id)
+    if not ids:
+        return rows
+    if top:
+        ids = ids[:top]
+    rest = [r for r in rows if r["user_id"] not in ids]
+    real_max = rest[0]["n"] if rest else 0
+    counts = display_counts(chat_id, seed, len(ids), real_max)
+    ph = ",".join("?" * len(ids))
+    info = {u["user_id"]: u for u in await db._all(
+        f"SELECT user_id, username, first_name FROM users WHERE user_id IN ({ph})", tuple(ids))}
+    synth = [{"user_id": uid, "n": counts[i],
+              "username": (info[uid]["username"] if uid in info else None),
+              "first_name": (info[uid]["first_name"] if uid in info else "")} for i, uid in enumerate(ids)]
+    return synth + rest
