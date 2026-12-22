@@ -18,7 +18,7 @@ from telegram import ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import BadRequest, Forbidden, TelegramError
 
 from . import free, hooks, persist
-from .db import register_schema
+from .db import register_columns, register_schema
 from .settings import register_setting
 from .util import mention, user_name
 
@@ -56,9 +56,14 @@ CREATE TABLE IF NOT EXISTS subgate_blocked (
     chat_id INTEGER NOT NULL,
     user_id INTEGER NOT NULL,
     ts      INTEGER NOT NULL,
+    channel TEXT,
     PRIMARY KEY (chat_id, user_id)
 );
 """)
+# 어느 채널 때문에 막았는지 — 관리자가 채널을 바꾸면 예전 채널로 막아 둔 사람을 풀어 준다.
+# (2026-12-22 백악관: 채널을 바꿨는데 12-16 에 예전 채널로 막힌 사람이 그대로 뮤트. 막힌 사람은 글을 못 써서
+#  새 채널 안내도 영영 못 봄. 예전 안내 카드의 [채널 들어가기]는 예전 채널을 가리킴.)
+register_columns("subgate_blocked", {"channel": "TEXT"})
 
 OK_TTL = 30 * 60      # 구독 확인된 사람 캐시
 NAG_GAP = 60          # 같은 사람 안내 간격
@@ -149,8 +154,8 @@ async def _block(svc: Services, bot, chat_id: int, user, channel: str, after_gre
     try:
         await bot.restrict_chat_member(chat_id, user.id, ChatPermissions.no_permissions())
         await svc.db.log_mod(chat_id, None, user.id, "subgate", f"채널 {channel} 구독 전 채팅 금지")
-        await svc.db._write("INSERT OR REPLACE INTO subgate_blocked(chat_id, user_id, ts) VALUES(?, ?, ?)",
-                            (chat_id, user.id, int(time.time())))   # 끄면 자동으로 풀어 주려고 기록
+        await svc.db._write("INSERT OR REPLACE INTO subgate_blocked(chat_id, user_id, ts, channel) VALUES(?, ?, ?, ?)",
+                            (chat_id, user.id, int(time.time()), channel))   # 끄거나 채널을 바꾸면 자동으로 풀어 주려고 기록
     except TelegramError as e:
         log.warning("subgate restrict failed %s/%s: %s", chat_id, user.id, e)
     await _show_prompt(svc, bot, chat_id, user, channel, after_greet=after_greet)
@@ -232,31 +237,59 @@ async def on_button(svc, bot, q, parts) -> None:
         pass
 
 
+_BLOCK_DETAIL = re.compile(r"채널 (\S+) 구독 전 채팅 금지")
+
+
+async def _blocked_for(svc: Services, chat_id: int, uid: int, channel: str | None) -> str | None:
+    """그 사람을 어느 채널 때문에 막았나. 칸이 생기기 전 기록은 관리 기록('채널 X 구독 전 채팅 금지')에서 찾는다."""
+    if channel:
+        return channel
+    row = await svc.db._one(
+        "SELECT detail FROM mod_log WHERE chat_id=? AND target_id=? AND action='subgate' ORDER BY id DESC LIMIT 1",
+        (chat_id, uid))
+    m = _BLOCK_DETAIL.fullmatch(row["detail"] or "") if row else None
+    return m.group(1) if m else None
+
+
+async def _release(svc: Services, bot, chat_id: int, uid: int) -> None:
+    try:
+        await bot.restrict_chat_member(chat_id, uid, ChatPermissions.all_permissions())
+    except TelegramError as e:
+        log.warning("subgate release failed %s/%s: %s", chat_id, uid, e)
+    mid = await svc.db.get_state(chat_id, f"subgate_msg:{uid}")
+    if mid:
+        try:
+            await bot.delete_message(chat_id, int(mid))   # 예전 안내 카드 (예전 채널 링크)
+        except TelegramError:
+            pass
+    await svc.db._write("DELETE FROM subgate_blocked WHERE chat_id=? AND user_id=?", (chat_id, uid))
+
+
 async def release_tick(svc: Services, bot) -> None:
-    """채널 구독 필수를 끈(mode off) 방은, 그걸로 막았던 사람을 자동으로 풀어 준다 (30초 틱).
-    예전엔 끄면 '새로 안 막음'만 하고 이미 막은 사람은 그대로 남았다 (2026-11-22 오너 '수리남 소통방')."""
+    """구독 필수로 막은 사람을 자동으로 풀어 준다 (30초 틱).
+    ① 채널 구독 필수를 끈(mode off) 방 — 전부 (2026-11-22 오너 '수리남 소통방').
+    ② 켜져 있지만 채널이 바뀐 방 — 예전 채널 때문에 막힌 사람만 (2026-12-22 백악관). 풀린 사람이 새 채널을 구독 안 했으면
+       다음에 말할 때 gate 가 새 채널 안내와 함께 다시 막는다."""
     chats = await svc.db._all("SELECT DISTINCT chat_id FROM subgate_blocked")
     for r in chats:
         chat_id = r["chat_id"]
-        if active(await svc.db.get_settings(chat_id)):
-            continue   # 아직 켜져 있음 — 구독으로 풀어야 함
-        users = await svc.db._all("SELECT user_id FROM subgate_blocked WHERE chat_id=?", (chat_id,))
+        s = await svc.db.get_settings(chat_id)
+        on = active(s)
+        current = s.get("subgate_channel") or ""
+        users = await svc.db._all("SELECT user_id, channel FROM subgate_blocked WHERE chat_id=?", (chat_id,))
+        freed = 0
         for u in users:
             uid = u["user_id"]
-            try:
-                await bot.restrict_chat_member(chat_id, uid, ChatPermissions.all_permissions())
-            except TelegramError as e:
-                log.warning("subgate release failed %s/%s: %s", chat_id, uid, e)
-            mid = await svc.db.get_state(chat_id, f"subgate_msg:{uid}")
-            if mid:
-                try:
-                    await bot.delete_message(chat_id, int(mid))
-                except TelegramError:
-                    pass
-        await svc.db._write("DELETE FROM subgate_blocked WHERE chat_id=?", (chat_id,))
-        if users:
-            await svc.db.log_mod(chat_id, None, None, "subgate_off",
-                                 f"채널 구독 필수 꺼짐 → {len(users)}명 채팅 금지 자동 해제")
+            if on:
+                was = await _blocked_for(svc, chat_id, uid, u["channel"])
+                if was is None or was == current:
+                    continue   # 지금 채널로 막은 사람(또는 모름) — 구독으로 풀어야 함
+            await _release(svc, bot, chat_id, uid)
+            freed += 1
+        if freed:
+            await svc.db.log_mod(chat_id, None, None, "subgate_rechannel" if on else "subgate_off",
+                                 f"구독 채널이 {current}(으)로 바뀜 → 예전 채널로 막힌 {freed}명 채팅 금지 해제 (말하면 새 채널로 다시 확인)"
+                                 if on else f"채널 구독 필수 꺼짐 → {freed}명 채팅 금지 자동 해제")
 
 
 hooks.add_callback_handler("sg", on_button)
