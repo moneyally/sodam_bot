@@ -34,7 +34,7 @@ async def s_prt(c: PanelCtx) -> Screen:
 
 async def r_prx(c: PanelCtx) -> Screen:
     uid = to_int(c.args[0]) if c.args else None
-    if not await may(c.svc.perms, c.svc.bot, c.cid, c.uid, "restrict"):
+    if not await may(c.svc.perms, c.bot, c.cid, c.uid, "restrict"):
         screen = await s_prt(c)
         screen.toast = "'사용자 차단' 권한이 있는 관리자만 할 수 있어요."
         return screen
@@ -47,7 +47,7 @@ async def r_prx(c: PanelCtx) -> Screen:
 
 
 async def in_add(c: PanelCtx, msg: Message) -> tuple[bool, str]:
-    if not await may(c.svc.perms, c.svc.bot, c.cid, c.uid, "restrict"):
+    if not await may(c.svc.perms, c.bot, c.cid, c.uid, "restrict"):
         return False, "❌ '사용자 차단' 권한이 있는 관리자만 할 수 있어요."
     q = (msg.text or "").strip().lstrip("@")
     rows = await c.svc.db.find_members(c.cid, q)

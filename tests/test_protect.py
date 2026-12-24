@@ -116,3 +116,33 @@ async def ai_tool_needs_restrict_right():
     ctx = SimpleNamespace(svc=svc, bot=bot, chat_id=CHAT, caller=fake_user(MEMBER, "쓰잔"), name_notes=[])
     out = await P.t_protect_member(ctx, {"name": "쓰잔", "on": True})
     assert "권한" in out and not await protect.is_protected(db, CHAT, MEMBER), out
+
+
+@test
+async def panel_add_by_username_and_remove_work():
+    """2026-12-24 오너 실측: 🛡️ 화면에서 @아이디를 보내자 [오류] 'Services' object has no attribute 'bot'.
+    화면 코드가 c.svc.bot(없음)을 썼다 — 다른 화면처럼 c.bot. 입력·🗑 해제 둘 다 실제로 눌러 본다."""
+    db, svc, bot = await setup()
+    await db.upsert_user(fake_user(MEMBER, "쓰잔", username="kkm6974"))
+    await add_member(db, CHAT, fake_user(MEMBER, "쓰잔", username="kkm6974"))
+    c = P.PanelCtx(svc, bot, ADMIN, CHAT, [])
+    ok, text = await P.in_add(c, FakeMsg(CHAT, fake_user(ADMIN, "문주"), "@kkm6974"))
+    assert ok and await protect.is_protected(db, CHAT, MEMBER), text
+    screen = await P.r_prx(P.PanelCtx(svc, bot, ADMIN, CHAT, [str(MEMBER)]))
+    assert screen.toast == "보호를 풀었어요." and not await protect.is_protected(db, CHAT, MEMBER), screen.toast
+
+
+@test
+async def admin_dot_ban_by_username_or_id_is_refused_on_protected():
+    """오너 2026-12-24 '보호멤버는 .ban 도 거절되게': 답장 말고 @아이디·숫자 ID 로 쳐도 밴·뮤트가 막힌다."""
+    db, svc, bot = await setup()
+    await db.upsert_user(fake_user(MEMBER, "쓰잔", username="kkm6974"))
+    await add_member(db, CHAT, fake_user(MEMBER, "쓰잔", username="kkm6974"))
+    await protect.add(db, CHAT, MEMBER, OWNER)
+    user = fake_user(ADMIN, "문주")
+    for text in (".ban @kkm6974", f".ban {MEMBER}", ".mute @kkm6974 10", ".kick @kkm6974"):
+        parsed = commands.parse(text, bot.username)
+        msg = FakeMsg(CHAT, user, text)
+        await commands.dispatch(CmdCtx(svc, bot, msg, CHAT, user, Role.ADMIN, parsed[1], parsed[2]), parsed[0])
+        assert any("보호 멤버" in r for r in msg.replies), (text, msg.replies)
+        assert bot.member_status.get((CHAT, MEMBER)) not in ("kicked", "restricted"), text
