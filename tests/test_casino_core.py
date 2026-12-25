@@ -98,6 +98,57 @@ async def mine_interval_is_room_setting():
 
 
 @test
+async def mine_interval_can_be_seconds():
+    """2026-12-25 중앙정보국 '채굴 30초': mine_seconds 가 분 설정보다 먼저, 0 이면 분 설정대로, 너무 짧으면 10초."""
+    db, svc, bot, ctx = await setup()
+    await db.set_setting(CHAT, "mine_minutes", 3)
+    await db.set_setting(CHAT, "mine_seconds", 30)
+    assert "30초마다" in await say(ctx, A, "!가입")
+    assert "· 30초 뒤 다시" in await say(ctx, A, "!채굴")
+    await db._write("UPDATE casino_accounts SET last_mine=last_mine-? WHERE user_id=?", (20, A.id))
+    assert "식는 중" in await say(ctx, A, "!채굴")
+    await db._write("UPDATE casino_accounts SET last_mine=last_mine-? WHERE user_id=?", (11, A.id))
+    assert "채굴 성공" in await say(ctx, A, "!채굴")
+    await db.set_setting(CHAT, "mine_seconds", 1)
+    assert await core.mine_cooldown(db, CHAT) == 10
+    await db.set_setting(CHAT, "mine_seconds", 0)
+    assert await core.mine_cooldown(db, CHAT) == 180
+    assert (core.span(180), core.span(90), core.span(0)) == ("3분", "1분 30초", "0초")
+
+
+@test
+async def max_bet_zero_means_no_limit():
+    """2026-12-25 중앙정보국 '배팅 제한 없음': casino_max_bet 0 = 잔액까지 전부. 잔액보다 크면 여전히 거절."""
+    db, svc, bot, ctx = await setup()
+    await say(ctx, A, "!가입")
+    await core.credit(db, CHAT, A.id, 300_000_000, "test")
+    from sodam.settings import coerce
+    assert coerce("casino_max_bet", "0") == 0
+    said = []
+
+    async def reply(text, **kw):
+        said.append(text)
+
+    c = SimpleNamespace(svc=svc, bot=bot, chat_id=CHAT, user=A, msg=FakeMsg("x", A), game="", staked=0, reply=reply)
+    core._last_bet.clear()
+    assert await core.take_bet(c, 200_000_000, "t") is None and "최대 베팅" in said[-1]
+    await db.set_setting(CHAT, "casino_max_bet", 0)
+    core._last_bet.clear()
+    assert await core.take_bet(c, 200_000_000, "t") == 200_000_000, said
+    core._last_bet.clear()
+    assert await core.take_bet(c, 9_900_000_000, "t") is None and "모자라요" in said[-1]
+
+
+@test
+async def daily_points_is_room_setting():
+    """2026-12-25 중앙정보국 '포인트도 넉넉히': !출석 금액 = casino_daily_points."""
+    db, svc, bot, ctx = await setup()
+    await say(ctx, A, "!가입")
+    await db.set_setting(CHAT, "casino_daily_points", 5_000_000)
+    assert "+5,000,000" in await say(ctx, A, "!출석")
+
+
+@test
 async def mine_amount_is_room_setting():
     """2026-11-18 클린뱅크 '100만 포인트 방에 맞게 채굴도': 채굴 금액 = 방 설정 casino_mine_min~max (대박·연속 보너스는 그 위에)."""
     import re

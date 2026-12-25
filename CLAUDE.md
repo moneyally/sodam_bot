@@ -731,7 +731,8 @@ openai/codex 소스(turn.rs 루프·gpt_5_2_prompt.md·memories)와 서버 7일 
   **variants = 한 장마다 바꿀 것 아무 조합 [{text, style(글자 값), change(그림 바꾸기 말)}]** 최대 10, 한 번 부탁 = 하루 1개 (texts = 글자만) ·
   only_text(글자뿐인 스티커) = 그림 AI 없이 빈 캔버스에 견본 값으로 · 답장 없이 '이걸로' = 15분 안 만든 정지 스티커 ·
   보내기 전 검사 make(agent._MAKE_ASK): '이모지·스티커 만들어' 에 도구 없이 ⓪① 글자로 때우면 한 번 더.
-- 채굴 간격 = 방 설정 mine_minutes(1~60분, 기본 10, `casino.core.mine_cooldown`) — 얼라이드 '3분' 요청.
+- 채굴 간격 = 방 설정 mine_minutes(1~1440분, 기본 10, `casino.core.mine_cooldown`) — 얼라이드 '3분' 요청. **1분보다 짧게는 mine_seconds**(0=분 설정대로, 최소 10초) · **casino_max_bet 0 = 배팅 제한 없음(잔액까지)** (2026-12-25 오너 '중앙정보국 채굴 30초·배팅 제한 없음', tests/test_casino_core.py mine_interval_can_be_seconds·max_bet_zero_* · 뮤테이션 2개).
+- **🎁 말로 포인트 받기** (`casino/ask.py`, tests/test_casino_ask.py · 뮤테이션 7개, 2026-12-25 오너 '중앙정보국 — 소담이한테 달라면 얼마든'): 방 설정 casino_ask(**기본 꺼짐**) 켠 방은 누구나 '소담아 1억 줘'·'1조 3000억 내놔'·'찹츄한테 5천만 줘'(답장·@도) → handlers fast_request 자리에서 코드로 바로(AI 0원, 예전엔 AI 가 농담만 함). 한 번에 casino_ask_max(1000조), 금액 없으면 casino_ask_default(1억), 원장 'ask:<부탁한 사람>'. **받을 사람**(`_people`, 2026-12-26 '김치찜님 1억 넣어줘'가 말한 사람한테 들어감): '한테' 없이 이름만·여러 명·@·답장·전부·관리자들·방장, 못 찾으면 본인한테 안 넣고 되물음. 게임·시세·순위 얘기는 안 잡음(`_OTHER`). `!출석` 금액 = casino_daily_points(기본 5천).
 - **🎚 게임 난이도** (`core.tilt_pick`·`lose_pct`, tests/test_casino_tilt.py, 2026-10-16 오너 '10판 중 8판 지게'): chat_state(0, casino_lose_pct) = 손님이 질 확률 목표 %(0=원래대로, 30초 캐시).
   원래 지는 확률 q 를 표본으로 재고 이긴 결과면 (p−q)/(1−q) 확률로 지는 결과를 다시 뽑음 → 지는 확률 = p. 이길 확률은 절대 안 올림(숫자 한 칸 등 그대로).
   룰렛·사다리·바카라(혼자)·블랙잭(스탠드 때 딜러 숨긴 카드부터 다시)·하이로우(다음 카드)·그래프(봉인 전 1.00~1.29x 일찍 터짐 섞기). 경마·회차 바카라는 봉인이 먼저라 그대로(경마는 원래 80% 짐),
