@@ -7,14 +7,14 @@
 |---|---|---|
 | `/opt/sodam` | git 저장소 (코드), `.venv`, `.env`(640 root:sodam), `VERSION` | root (봇은 읽기만) |
 | `/opt/sodam/data` | `sodam.db`(WAL)·`heartbeat`·`heartbeat-dealer`·봇 자체 백업 `backups/` | sodam (700) |
-| `/opt/sodam/backups` | 매일 04:30 외부 백업 `sodam-*.db.gz`, 14일 | sodam (700) |
+| `/opt/sodam/backups` | 매일 04:30 외부 백업 `sodam-*.db.gz`, 새것 7개 | sodam (700) |
 
 | 파일 | 하는 일 |
 |---|---|
 | `install.sh` | 서버 준비 + 설치/갱신 + `.env`·DB·이사 꾸러미 가져오기 + 유닛 등록·시작 (여러 번 실행해도 안전) |
 | `sodam.service` / `sodam-dealer.service` | 메인 봇 / 딜러 봇(`.env.dealer` 있을 때만). `Restart=always`·`RestartSec=5`·SIGTERM 후 60초 정상 종료·샌드박스(`ProtectSystem=strict`, 쓰기는 data 만) |
 | `sodam-health.timer` → `healthcheck.sh` | 1분마다: 켜진 지 3분 넘은 봇의 하트비트가 180초 넘게 멈췄으면 그 봇만 재시작 (`tools/supervise.sh` 와 같은 규칙) |
-| `sodam-backup.timer` → `backup.sh` | `data/*.db` 온라인 백업(sqlite 백업 API, WAL 안전) + integrity_check + gzip, 14일 지난 것 삭제. rclone 예시 주석 |
+| `sodam-backup.timer` → `backup.sh` | `data/*.db` 온라인 백업(sqlite 백업 API, WAL 안전) + integrity_check + gzip, 새것 7개만 남김(먼저 지우고 뜸), 실패면 data/backup.status → 오너 1:1. rclone 예시 주석 |
 | `update.sh` (`sodam-update`) | fetch → 새 커밋을 임시 폴더에서 `tests/run_all.py` → 통과해야 ff 적용·`VERSION`·재시작 → 90초 안에 `시작! (버전 <커밋>` 없으면 이전 커밋으로 되돌림 |
 | `sodam-autoupdate.timer` | (선택, `install.sh --auto-update`) 2분마다 `update.sh --quiet` |
 | `export_bundle.sh` | 옛 서버에서: 봇 끈 뒤 `.env`+DB 를 암호화 꾸러미로 (`--telegram` 이면 오너 1:1 로 전송) |

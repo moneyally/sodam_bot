@@ -85,7 +85,7 @@ Claude 세션(소담 저장소)에 이렇게 보내세요:
 | .env 고치기 | `nano /opt/sodam/.env` → `Ctrl+O` Enter `Ctrl+X` → `systemctl restart sodam` |
 
 자동으로 되는 것: 죽으면 5초 뒤 재시작 · 멈추면(하트비트 3분) 재시작(`sodam-health.timer`) · 서버 재부팅해도 자동 시작 ·
-매일 04:30 DB 백업 14일 보관(`sodam-backup.timer`) + 봇 자체 백업 05:00(`data/backups`) · 보안 업데이트.
+매일 04:30 DB 백업 7개 보관(`sodam-backup.timer`), 실패한 날만 봇이 05:00 에 대신(`data/backups`) · 보안 업데이트.
 
 ## 코드 갱신 (Claude 가 고친 걸 서버에 반영)
 Claude 클라우드 세션은 서버에 직접 접속할 수 없어요. 그래서: **Claude 가 GitHub `main` 에 푸시 → 서버가 가져감.**
@@ -97,7 +97,7 @@ Claude 클라우드 세션은 서버에 직접 접속할 수 없어요. 그래�
 로그에 `시작! (버전 새커밋` 이 90초 안에 안 뜨면 **이전 커밋으로 자동 되돌림**. 테스트 실패면 봇은 옛 코드로 계속 돌아요.
 
 ## 백업·복원
-- 백업 파일: `/opt/sodam/backups/sodam-YYYYmmdd-HHMMSS.db.gz` (매일, 14일치)
+- 백업 파일: `/opt/sodam/backups/sodam-YYYYmmdd-HHMMSS.db.gz` (매일, 7일치)
 - 복원 (예: 어제 걸로):
   ```bash
   systemctl stop sodam sodam-dealer
