@@ -55,8 +55,9 @@ CREATE TABLE IF NOT EXISTS casino_open (
 """, migrate={"casino_accounts": "composite", "casino_ledger": "plain", "casino_open": "composite"})
 
 register_setting("casino_enabled", True, "포인트 게임(! 명령)")
-register_setting("casino_max_bet", 100_000, "포인트 게임 최대 베팅", range_=(100, 100_000_000))
+register_setting("casino_max_bet", 100_000, "포인트 게임 최대 베팅 (0=제한 없음, 잔액까지)", range_=(0, 100_000_000))
 register_setting("mine_minutes", 10, "채굴 간격(분)", range_=(1, 1440))   # 방마다 (얼라이드 '3분' 2026-10-06 · 띵벳 '하루 한 번=1440분' 2026-12-01)
+register_setting("mine_seconds", 0, "채굴 간격(초) — 1분보다 짧게 할 때 (0=분 설정대로)", range_=(0, 3600))   # 2026-12-25 중앙정보국 '채굴 30초'
 register_setting("casino_mine", True, "채굴(!채굴) 켜기")   # 방마다 끄기 (2026-11-21 수리남 소통방 '채굴만 꺼 줘')
 register_setting("casino_mine_jackpot", True, "채굴 대박(×10) 켜기")   # 끄면 채굴 금액이 딱 고정 (2026-12-01 띵벳 '채굴 1만 정확히')
 # !파산·!리필 (2026-10-15 벳띵 '0포인트 되면 500만 채워 주는 !리필'): 금액·하루 횟수(0 = 제한 없음)를 방마다
@@ -73,6 +74,8 @@ register_setting("casino_refill_per_day", 1, "파산 구제(!리필) 횟수 (주
 register_setting("casino_refill_period", "day", "파산 구제(!리필) 주기",
                  choices={"day": "하루", "week": "일주일", "month": "한 달"})
 register_setting("casino_refill_always", False, "리필(!리필)을 잔액 안 바닥나도 받게 (주기당 횟수는 그대로)")
+
+register_setting("casino_daily_points", 5_000, "!출석 하루 포인트", range_=(100, 1_000_000_000))
 
 START_POINTS = 10_000
 
@@ -329,7 +332,7 @@ async def take_bet(ctx: Ctx, amount: int | None, game: str) -> int | None:
     elif amount < MIN_BET:
         err = (f"최소 베팅은 {fmt(MIN_BET)}예요. 잔액: <b>{fmt(bal)}</b>"
                + ("\n포인트가 모자라면 <code>!채굴</code> · <code>!출석</code> · <code>!파산</code>" if bal < MIN_BET else ""))
-    elif amount > max_bet:
+    elif max_bet and amount > max_bet:
         err = f"이 방 최대 베팅은 {fmt(max_bet)}예요."
     else:
         ctx.game = game
@@ -551,14 +554,23 @@ async def c_join(ctx: Ctx) -> None:
     n = (await db._one("SELECT COUNT(*) AS n FROM casino_accounts WHERE chat_id=?", (cid,)))["n"]
     await ctx.reply(f"🎉 {mention(uid, user_name(ctx.user))}님 가입 완료! (이 방 {n}번째)\n"
                     f"가입 선물 <b>{fmt(gift)}</b> · 잔액 {fmt(bal)}\n\n"
-                    f"⛏ <code>!채굴</code> {await mine_cooldown(db, cid) // 60}분마다 포인트 캐기 · 📅 <code>!출석</code> 하루 한 번\n"
+                    f"⛏ <code>!채굴</code> {span(await mine_cooldown(db, cid))}마다 포인트 캐기 · 📅 <code>!출석</code> 하루 한 번\n"
                     "🎰 게임 목록은 <code>!도움</code>")
 
 
+def span(sec: int) -> str:
+    """'3분' · '30초' · '1분 30초'."""
+    m, s = divmod(int(sec), 60)
+    return " ".join(x for x in (f"{m}분" if m else "", f"{s}초" if s or not m else "") if x)
+
+
 async def mine_cooldown(db, chat_id: int) -> int:
-    """이 방 채굴 간격(초) — 설정 mine_minutes (1~1440분, 1440=하루 한 번)."""
+    """이 방 채굴 간격(초) — 설정 mine_seconds 가 있으면 그 초(최소 10초, 방 도배 방지), 없으면 mine_minutes (1~1440분)."""
+    s = await db.get_settings(chat_id)
     try:
-        m = int((await db.get_settings(chat_id)).get("mine_minutes") or MINE_COOLDOWN // 60)
+        if sec := int(s.get("mine_seconds") or 0):
+            return min(max(sec, 10), 3600)
+        m = int(s.get("mine_minutes") or MINE_COOLDOWN // 60)
     except (TypeError, ValueError):
         m = MINE_COOLDOWN // 60
     return min(max(m, 1), 1440) * 60
@@ -602,18 +614,19 @@ async def c_mine(ctx: Ctx) -> None:
         return
     head = "💎 <b>대박 광맥 발견!!</b> ×10\n" if jackpot else ""
     streak_txt = f" (연속 {streak}회 +{bonus_pct}%)" if bonus_pct else ""
-    await ctx.reply(f"{head}⛏ {esc(user_name(ctx.user))}님 채굴 성공: <b>+{fmt(amount)}</b>{streak_txt}\n잔액 {fmt(bal)} · {cool // 60}분 뒤 다시")
+    await ctx.reply(f"{head}⛏ {esc(user_name(ctx.user))}님 채굴 성공: <b>+{fmt(amount)}</b>{streak_txt}\n잔액 {fmt(bal)} · {span(cool)} 뒤 다시")
 
 
 async def c_daily(ctx: Ctx) -> None:
     db, cid, uid = ctx.svc.db, ctx.chat_id, ctx.user.id
     day = today(ctx.svc)
-    bal = await credit(db, cid, uid, DAILY_POINTS, "daily", (
+    gift = int((await db.get_settings(cid)).get("casino_daily_points") or DAILY_POINTS)
+    bal = await credit(db, cid, uid, gift, "daily", (
         "UPDATE casino_accounts SET last_daily=? WHERE chat_id=? AND user_id=? AND last_daily<>?", (day, cid, uid, day)))
     if bal is None:
         await ctx.reply("📅 오늘은 이미 출석했어요. 내일 또 와요!")
         return
-    await ctx.reply(f"📅 출석 완료! <b>+{fmt(DAILY_POINTS)}</b> · 잔액 {fmt(bal)}")
+    await ctx.reply(f"📅 출석 완료! <b>+{fmt(gift)}</b> · 잔액 {fmt(bal)}")
 
 
 def _refills_in(key: str) -> tuple[str, tuple]:
@@ -709,7 +722,8 @@ async def c_rank(ctx: Ctx) -> None:
 async def c_help(ctx: Ctx) -> None:
     from . import help_text
     pct = await lose_pct(ctx.svc.db, ctx.chat_id)
-    await ctx.reply(help_text() + f"\n\n🎚 이 방 게임 난이도: {difficulty_name(pct)} (<code>!난이도</code>)")
+    ask = "\n\n🎁 이 방은 말로도 받아요: <code>소담아 1억 줘</code>" if (await ctx.svc.db.get_settings(ctx.chat_id)).get("casino_ask") else ""
+    await ctx.reply(help_text() + ask + f"\n\n🎚 이 방 게임 난이도: {difficulty_name(pct)} (<code>!난이도</code>)")
 
 
 async def c_difficulty(ctx: Ctx) -> None:
@@ -721,7 +735,7 @@ async def c_difficulty(ctx: Ctx) -> None:
 
 register(("가입", "join"), c_join, help="게임 가입 (가입 선물 지급)", group="시작", needs_account=False)
 register(("채굴", "mine", "캐기"), c_mine, help="포인트 캐기 (방 설정 간격, 기본 10분 · 가끔 💎 ×10)", group="시작")
-register(("출석", "daily"), c_daily, help=f"하루 한 번 {fmt(DAILY_POINTS)}", group="시작")
+register(("출석", "daily"), c_daily, help="하루 한 번 포인트 받기", group="시작")
 register(("지갑", "잔액", "돈", "wallet"), c_wallet, help="내 포인트·순위", group="시작")
 register(("순위", "랭킹", "부자", "rank"), c_rank, help="방 포인트 부자 순위", group="시작", needs_account=False)
 register(("파산", "리필", "구제", "refill"), c_bailout, help="잔액 바닥이면 리필 (!리필 · 금액·하루 횟수는 방 설정)", group="시작")
