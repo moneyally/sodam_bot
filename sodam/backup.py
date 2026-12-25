@@ -7,6 +7,7 @@ import asyncio
 import gzip
 import shutil
 import sqlite3
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -25,6 +26,21 @@ class Backup:
         self.cfg = cfg
         self.db = db
         self.dir = Path(cfg.backup_dir)
+
+    OUTER_FRESH = 26 * 3600
+
+    def outer_ok(self) -> bool:
+        """서버 백업(deploy/backup.sh, 04:30 → <앱 폴더>/backups)이 하루 안에 떠졌나.
+        본체는 그게 있으면 여기서 또 안 뜸(같은 걸 두 벌 쌓다 디스크가 꽉 참, 2026-12-26) — 실패한 날만 대신.
+        클론은 서버 백업이 없어서 늘 여기서 뜬다."""
+        if self.cfg.is_clone:
+            return False
+        outer = Path(self.cfg.db_path).resolve().parent.parent / "backups"
+        if outer == self.dir.resolve() or not outer.is_dir():
+            return False
+        name = Path(self.cfg.db_path).stem
+        times = [p.stat().st_mtime for p in outer.glob(f"{name}-*.db.gz")]
+        return bool(times) and time.time() - max(times) < self.OUTER_FRESH
 
     async def run(self) -> Path:
         self.dir.mkdir(parents=True, exist_ok=True)

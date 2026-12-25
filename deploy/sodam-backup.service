@@ -1,4 +1,4 @@
-# 매일 밤 DB 온라인 백업 → /opt/sodam/backups (14일 보관). 봇 안의 자동 백업(data/backups)과 별개로,
+# 매일 밤 DB 온라인 백업 → /opt/sodam/backups (새것 7개). 봇 안의 05:00 백업(data/backups)은 이게 실패한 날만 대신 뜬다.
 # 봇이 멈춰 있어도 돈다. 수동 실행: systemctl start sodam-backup  로그: journalctl -u sodam-backup
 [Unit]
 Description=Sodam SQLite backup

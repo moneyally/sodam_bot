@@ -1625,6 +1625,9 @@ async def job_daily_report(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def job_backup(context: ContextTypes.DEFAULT_TYPE) -> None:
     svc = _svc(context)
+    if svc.backup.outer_ok():
+        log.info("backup skipped: 서버 백업이 이미 있음")
+        return
     try:
         path = await svc.backup.run()
     except Exception as e:

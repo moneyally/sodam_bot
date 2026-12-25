@@ -1164,6 +1164,11 @@ Codex(chatgpt-codex-connector)가 PR 리뷰로 남긴 **미해결(is_resolved=fa
   끄기: 서버에서 `systemctl disable --now sodam-sshws`. 테스트 tests/test_sshws.py (로컬 paramiko 서버로 끝까지 확인함).
 - 서버 로그는 이제 원격 점검 창구로 (없으면 사용자가 `journalctl -u sodam -n 100` 을 보여주거나, 봇의 오너 오류 알림으로).
 
+- **🗄️ 백업은 하루 한 번·새것 7개** (deploy/backup.sh 04:30 → /opt/sodam/backups, tests/test_deploy.py backup_* · 뮤테이션 3개, 2026-12-26 오너 'DB 풀 났다'):
+  본체 DB 를 04:30(서버)·05:00(봇) 두 번씩 2주치 쌓아 21GB → 38GB 디스크가 꽉 차 12-20 뒤 6일 동안 백업이 조용히 실패, 05:00 엔 봇에도 'disk is full'.
+  → 자리부터 비우고(6개만 남김) 새로 뜸 · 실패하면 data/backup.status `backup_fail` → 오너 1:1(diag.STATUS_FILES) · 봇의 05:00 백업은 서버 백업이 하루 안에 없을 때만 대신(`Backup.outer_ok`).
+  **클론은 서버 백업 대상이 아니라 늘 제 05:00 백업**(data/clones/<slug>/backups) — 끄면 백업이 아예 없어짐. 백업이 전부 한 서버에 있음(밖으로 복사는 아직, backup.sh 끝 rclone 주석).
+
 ## 클라우드 세션 서버 실행
 - 봇은 커밋된 코드만 `/home/user/sodam_run` 에 풀어서 실행 (작업 중 파일이 서버에 섞이지 않게). data·.env 는 원본 폴더를 링크.
   갱신: `git --work-tree=/home/user/sodam_run checkout HEAD -- sodam tests tools docs requirements.txt` 후

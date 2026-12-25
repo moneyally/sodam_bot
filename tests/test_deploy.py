@@ -1,6 +1,6 @@
 """VPS 배포 스크립트 (deploy/): python tests/run_all.py deploy
 
-① backup.sh 가 WAL 에만 있는(체크포인트 전) 내용까지 담은 온전한 복사본을 만들고 14일 지난 백업만 지움
+① backup.sh 가 WAL 에만 있는(체크포인트 전) 내용까지 담은 온전한 복사본을 만들고 새것 7개만 남김
 ② healthcheck.sh 가 하트비트 멈춘 봇만 재시작 (막 켜진 봇·꺼진 봇은 안 건드림, 메인·딜러 따로)
 ③ 딜러 봇은 하트비트 파일이 따로 (같은 data 폴더를 써도 서로 가리지 않게)
 ④ 셸 문법·유닛 파일 기본값
@@ -45,21 +45,20 @@ def backup_copies_uncheckpointed_wal_and_rotates():
     w.executemany("INSERT INTO t VALUES(?)", [(i,) for i in range(500)])
     w.commit()
     assert (app / "data" / "sodam.db-wal").stat().st_size > 0
-    old = app / "backups" / "sodam-20000101-000000.db.gz"
-    recent = app / "backups" / "sodam-20000102-000000.db.gz"
-    for p, days in ((old, 20), (recent, 5)):
+    olds = [app / "backups" / f"sodam-200001{d:02d}-000000.db.gz" for d in range(1, 10)]
+    other = app / "backups" / "pre_move.db.gz"            # 손으로 떠 둔 건 안 건드림
+    for p in [*olds, other]:
         p.write_bytes(b"x")
-        t = time.time() - days * 86400
-        os.utime(p, (t, t))
     try:
         r = subprocess.run(["bash", str(DEPLOY / "backup.sh")], env={**os.environ, "APP_DIR": str(app),
                            "PYTHON": sys.executable}, capture_output=True, text=True, timeout=60)
         assert r.returncode == 0, r.stdout + r.stderr
     finally:
         w.close()
-    assert not old.exists(), "14일 지난 백업이 남음"
-    assert recent.exists(), "5일 된 백업을 지움"
-    made = [p for p in (app / "backups").glob("sodam-*.db.gz") if p not in (recent,)]
+    assert [p.exists() for p in olds] == [False] * 3 + [True] * 6, "새것 7개(새로 뜬 것 포함)만 남아야 함"
+    assert other.exists()
+    assert (app / "data" / "backup.status").read_text().startswith("backup_ok")
+    made = [p for p in (app / "backups").glob("sodam-*.db.gz") if p not in olds]
     assert len(made) == 1, made
     out = app / "restored.db"
     out.write_bytes(gzip.decompress(made[0].read_bytes()))
@@ -69,6 +68,55 @@ def backup_copies_uncheckpointed_wal_and_rotates():
     assert c.execute("PRAGMA journal_mode").fetchone()[0] == "delete"   # 복원 때 파일 하나로
     c.close()
     assert not list((app / "backups").glob(".*part")), "임시 파일이 남음"
+
+
+@test
+def backup_failure_frees_space_first_and_leaves_status():
+    # 디스크가 꽉 차 실패해도: 오래된 건 먼저 지워져 있고(다음 날 자리 생김), 남은 6개는 그대로, 실패 표시가 남음
+    app = _tmp()
+    (app / "data").mkdir()
+    (app / "backups").mkdir()
+    (app / "bin").mkdir()
+    sqlite3.connect(app / "data" / "sodam.db").execute("CREATE TABLE t(x)").connection.close()
+    gz = app / "bin" / "gzip"
+    gz.write_text("#!/bin/sh\necho 'No space left on device' >&2\nexit 1\n")
+    gz.chmod(0o755)
+    olds = [app / "backups" / f"sodam-200001{d:02d}-000000.db.gz" for d in range(1, 10)]
+    for p in olds:
+        p.write_bytes(b"x")
+    env = {**os.environ, "APP_DIR": str(app), "PYTHON": sys.executable, "PATH": f"{app / 'bin'}:{os.environ['PATH']}"}
+    for _ in range(3):                                    # 며칠 연달아 실패해도 더 안 줄어듦
+        r = subprocess.run(["bash", str(DEPLOY / "backup.sh")], env=env, capture_output=True, text=True, timeout=60)
+        assert r.returncode != 0
+    assert [p.exists() for p in olds] == [False] * 3 + [True] * 6
+    assert (app / "data" / "backup.status").read_text().startswith("backup_fail")
+    left = sorted(p.name for p in (app / "backups").iterdir())
+    assert left == sorted(p.name for p in olds[3:]), left
+
+
+@test
+def bot_backup_only_when_server_backup_missing():
+    from types import SimpleNamespace
+
+    from sodam.backup import Backup
+    app = _tmp()
+    (app / "backups").mkdir()
+    (app / "data" / "clones" / "x").mkdir(parents=True)
+
+    def ok(db: Path, clone: bool = False) -> bool:
+        return Backup(SimpleNamespace(db_path=str(db), backup_dir=str(db.parent / "backups"), is_clone=clone), None).outer_ok()
+
+    main = app / "data" / "sodam.db"
+    assert not ok(main), "서버 백업이 없으면 봇이 떠야 함"
+    f = app / "backups" / "sodam-20261226-043000.db.gz"
+    f.write_bytes(b"x")
+    assert ok(main), "방금 뜬 서버 백업이 있으면 또 안 뜸"
+    (app / "data" / "clones" / "backups").mkdir()          # 이름만 비슷한 폴더가 있어도
+    (app / "data" / "clones" / "backups" / f.name).write_bytes(b"x")
+    assert not ok(app / "data" / "clones" / "x" / "sodam.db", clone=True), "클론은 늘 제가 뜸"
+    t = time.time() - 30 * 3600
+    os.utime(f, (t, t))
+    assert not ok(main), "하루 넘게 새 백업이 없으면 봇이 대신"
 
 
 def _health(app: Path, active: str, started_ago: int) -> list[str]:
