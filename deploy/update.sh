@@ -173,6 +173,8 @@ diag_setup() {
         printf '%s {\n\thandle /app* {\n\t\tencode gzip\n\t\treverse_proxy 127.0.0.1:%s\n\t}\n\thandle {\n\t\tencode gzip\n\t\treverse_proxy 127.0.0.1:%s\n\t}\n}\n' \
             "$host" "$MINIAPP_PORT" "$DIAG_PORT" > "$conf"
     fi
+    # 같은 서버의 다른 서비스 주소 (sites 폴더가 있을 때만). 이 줄이 없으면 배포할 때마다 그 주소가 지워진다.
+    [ -d "${CADDY_SITES:-/etc/caddy/sites}" ] && printf '\nimport %s/*.caddy\n' "${CADDY_SITES:-/etc/caddy/sites}" >> "$conf"
     if ! cmp -s "$conf" /etc/caddy/Caddyfile; then
         cp "$conf" /etc/caddy/Caddyfile && $SYSTEMCTL reload-or-restart caddy && log "diag: Caddy → https://$host"
     fi
