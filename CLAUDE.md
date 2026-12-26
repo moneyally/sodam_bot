@@ -131,6 +131,9 @@
   leave_lock on + leave_lock_hours(기본 168, 0=영구, 프리셋 1시간·1일·7일·30일·영구 + ✏️ '3일·12시간·영구' 입력) → **스스로 나간 사람만**
   (by == 본인, kicked 아님) 나간 순간 ban_chat_member(until_date) — 기간 끝나면 텔레그램이 풂, 중간엔 `.밴해제`. 자유 멤버·오너 제외,
   두 길(서비스 메시지·chat_member) 60초 claim 으로 한 번, mod_log leave_lock. 권한 없어 실패하면 chat_state leave_lock_fail → 🚪 화면 경고.
+- **🧹 그룹 메시지 청소 (방 비우기)** (`roomclean.py`·`panels/roomclean.py` 허브 m:rcl, tests/test_roomclean.py 26개 · 뮤테이션 24개, 2026-12-26 오너 '시간 설정하고 그룹방 비울 수 있게, 소담·모든 클론'): 정한 시각(매일·요일·매월·N시간마다, 4개까지 — `parse_times` '새벽 6시 반'·'아침 6시, 저녁 6시')마다 방 글을 전부 지움 + [지금 한 번 비우기](지난 청소 뒤 | 옛날 글까지 전부). 기본 꺼짐, 켜기·지금은 확인 한 번 + 텔레그램 '메시지 삭제' 권한(may delete). `.방비우기` · AI 도구 `room_clean`(확인 카드, cards.NEVER). 남길 것: 고정(기본 켬)·관리자 글·최근 N분, 캡차·채널 구독 카드는 늘. 5분 전 예고.
+  **⚠️ '봇은 48시간 지난 글 못 지움'은 Bot API 서버(TDLib `can_delete_channel_message`) 안의 규칙** — 직접 연결(MTProto channels.getMessages → deleteMessages)로 지워서 날짜·고정·쓴 사람을 정확히 보고 `pts_count` 로 진짜 지운 개수를 셈. **이틀 지난 글이 실제로 지워지는지는 아직 실측 전**(안 지워지면 100개 묶음 하나로 알아채고 멈춤 → 결과에 '이틀 지난 글은 남음'). 클론은 평소 MTProto 가 없어서 청소하는 동안만 본체 .env 의 앱 번호로 열고 닫음(`_helper`, 서버에서 뉴월드 봇으로 읽기 실측 됨). 연결이 안 되면 Bot API(이틀 안·개수 모름).
+  일감 room_clean_job = 100개마다 자리 저장 → 재시작·FloodWait 뒤 30초 틱이 이어서. 슈퍼그룹만(일반 그룹은 글 번호가 방끼리 섞임). 켠 사람이 권한을 잃으면 자동으로 꺼짐 + 1:1. 우리 DB 의 글(순위·AI 기억)은 안 지움.
 - **💬 자동 답글**(`autoreply.py`, `panels/autoreply.py` 허브 m:ar, 안내서 guide/autoreply.md, tests/test_autoreply.py · 뮤테이션 8개, 2026-10-09 NASA 방 '.reply 공지'):
   관리자가 글에 답장으로 `.reply 낱말`(별칭 .답글·.리플·.자동답글, 쉼표로 5개) 또는 `.reply 낱말 바로 쓸 글` → 누가 **그 낱말만** 치면(NFKC·대소문자·끝 ?! 무시)
   그 사람 글에 답장으로 copy_message(원본 그대로: 서식·움직이는 이모지·사진·스티커·음성) → 원본 없으면 사본(rich_html + file_id, KINDS 는 mediastore).
