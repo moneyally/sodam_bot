@@ -1015,6 +1015,29 @@ def gone_video_finds_another_upload_of_the_same_song():
 
 
 @test
+def gone_title_only_song_matches_by_words_and_length():
+    """분위기·재생목록 곡은 기록에 제목만 남는다 ('가지마 가지마', 서버 실측 2026-12-29) → 가수 검사는 못 함.
+    제목 낱말 전부 + 길이 ±10초면 같은 노래로, 길이가 다르면(같은 제목 다른 노래) 안 바꿔 틂."""
+    FakeYDL.YT_BLOCKED = False
+    FakeYDL.GONE = {"aq4_0vH2728"}
+    FakeYDL.SEARCH = {("yt", "가지마 가지마"): [
+        {"id": "aq4_0vH2728", "title": "가지마 가지마", "duration": 286},
+        {"id": "otherSame01", "title": "가지마 가지마 - 다른 가수", "duration": 300},         # 같은 제목 다른 노래 (14초 차이)
+        {"id": "lyricBrown1", "title": "브라운 아이즈 - 가지마 가지마 [가사/Lyrics]", "duration": 287},
+    ]}
+
+    def run():
+        y = music.Source(Path(tempfile.mkdtemp()))
+        got = y.other_copy("가지마 가지마", "aq4_0vH2728", 286)
+        assert got and got["vid"] == "lyricBrown1", got
+        assert y.other_copy("가지마 가지마", "aq4_0vH2728", 0) is None, "길이를 모르면 제목만으로는 안 바꿈"
+    try:
+        with_fake_ydl(run)
+    finally:
+        FakeYDL.YT_BLOCKED, FakeYDL.GONE = True, set()
+
+
+@test
 async def player_swaps_gone_track_for_another_upload():
     db = await make_db()
     clock = Clock()

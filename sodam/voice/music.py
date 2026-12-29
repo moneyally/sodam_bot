@@ -165,6 +165,7 @@ def _blocked(msg: str) -> bool:
 
 WAY_ROUNDS = 3                   # 우회 길을 번갈아 몇 바퀴 (막힘이 요청마다 무작위 — 2026-10-12 실측)
 WAY_GAP = 0.7                    # 다시 두드리기 전 쉬는 초
+GONE_SEC = 10                    # 제목만 남은 곡을 다른 영상으로 바꿀 때 길이 차이 상한 (초)
 GONE_MAX = 3                     # '이 영상 없음'이 이만큼 나오면 더 안 두드림 (길·쿠키 바꿔도 같으면 진짜 없는 영상)
 
 
@@ -484,7 +485,7 @@ class Source:
             ctitle = str(e.get("title") or "")
             if mm.kind(ctitle, title, title) or mm.odd_version(ctitle, title):
                 continue                                  # 커버·라이브·노래방·방송 무대는 안 바꿔 틂
-            if not mm.same_song(ctitle, title, req)[0]:
+            if not self._same_copy(ctitle, title, ref_sec, dur):
                 continue
             if tried >= ALT_TRY:
                 break
@@ -496,6 +497,17 @@ class Source:
             except MusicError as err:
                 log.info("다른 영상 후보 건너뜀 %s: %s", cid, err)
         return None
+
+    @staticmethod
+    def _same_copy(cand: str, ref: str, ref_sec: int, dur: int) -> bool:
+        """같은 노래 다른 영상인가: 가수·노래 둘 다 맞음(same_song), 또는
+        기준 제목 낱말 전부 + 길이 ±GONE_SEC 초 — 분위기·재생목록 곡은 기록에 제목만 남는다('가지마 가지마', 서버 실측 2026-12-29).
+        같은 제목 다른 노래는 길이로 거름. 기준에 가수가 있으면 낱말 전부에 가수 이름도 들어가 다른 가수는 안 맞음."""
+        if mm.same_song(cand, ref)[0]:
+            return True
+        if abs(dur - ref_sec) > GONE_SEC:                                 # 길이를 모르면(0) 여기서 걸림
+            return False
+        return mm.alt_ok(cand, mm.parse(ref))[0]
 
     def fallback(self, title: str, ref_sec: int = 0, vid: str | None = None) -> dict:
         """받으려던 곡을 못 받음 → 같은 노래를 다른 곳에서 (Player 가 부름).
