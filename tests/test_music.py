@@ -856,7 +856,7 @@ def youtube_retries_next_cookie_only_when_blocked():
             y._run(gone)
             raise AssertionError("실패해야 함")
         except music.MusicError as e:
-            assert e.code == "download" and calls == [1], "막힌 게 아니면 다른 쿠키로 다시 안 함"
+            assert e.code == "gone" and calls == [1], "막힌 게 아니면 다른 쿠키로 다시 안 함 (없는 영상 → gone)"
     finally:
         if old is None:
             sys.modules.pop("yt_dlp", None)
@@ -868,6 +868,7 @@ class FakeYDL:
     """yt_dlp 가짜: 검색·정보·받기를 표대로 (서버 실측 모양: 막힌 IP = 유튜브 받기 'Sign in', SoundCloud 공식 음원 = DRM)."""
     SEARCH: dict = {}
     DRM: set = set()
+    GONE: set = set()                # 유튜브 '이 영상 없음' (서버 쪽에서 막힌 음악 영상, 2026-12-29 실측)
     YT_BLOCKED = True
     log: list = []
 
@@ -890,6 +891,8 @@ class FakeYDL:
             return {"entries": FakeYDL.SEARCH.get((m.group(1), m.group(2)), [])}
         if "soundcloud" in url and url.rsplit("A", 1)[-1] in FakeYDL.DRM:
             raise FakeYDL.DownloadError("ERROR: [soundcloud] 1: This video is DRM protected")
+        if "youtube.com/watch" in url and url.rsplit("=", 1)[-1] in FakeYDL.GONE:
+            raise FakeYDL.DownloadError("ERROR: [youtube] x: Video unavailable. This video is not available")
         if "youtube.com/watch" in url and FakeYDL.YT_BLOCKED:
             raise FakeYDL.DownloadError("ERROR: [youtube] x: Sign in to confirm you're not a bot")
         return {"id": "x", "title": "t", "duration": 200}
@@ -975,6 +978,80 @@ def blocked_primary_falls_back_to_the_same_song_or_says_not_found():
 
 
 @test
+def gone_video_finds_another_upload_of_the_same_song():
+    """2026-12-29 일루왕: '못 틀었어요: Stop My Heart / 노래를 못 가져왔어요: Video unavailable…' 영어 오류.
+    서버(독일)에서 그 영상만 막힘 — 같은 노래 다른 영상(가사 영상)은 받아졌다 (서버 실측)."""
+    title = "Daryl Ong - Stop My Heart (가슴아 그만해) [Music Video]"
+    FakeYDL.YT_BLOCKED = False
+    FakeYDL.GONE = {"aFtwKu-YEYo"}
+    FakeYDL.SEARCH = {("yt", music.clean_title(title)): [
+        {"id": "aFtwKu-YEYo", "title": title, "duration": 245},                        # 그 영상 (없음)
+        {"id": "otherSong01", "title": "One Direction - Stole My Heart (Audio)", "duration": 207},
+        {"id": "karaoke0001", "title": "[TJ노래방] Stop My Heart - Daryl Ong / TJ Karaoke", "duration": 246},
+        {"id": "lyricVideo1", "title": "DARYL ONG - STOP MY HEART (가슴아 그만해) | OFFICIAL LYRIC VIDEO",
+         "duration": 269},
+    ]}
+
+    def run():
+        y = music.Source(Path(tempfile.mkdtemp()))
+        try:
+            y.fetch("aFtwKu-YEYo")
+            raise AssertionError("없는 영상")
+        except music.MusicError as e:
+            assert e.code == "gone", e.code
+            assert not re.search(r"[A-Za-z]{4}", str(e)), ("방에 영어 오류 글을 안 띄움", str(e))
+        FakeYDL.log.clear()
+        got = y.fallback(title, 245, "aFtwKu-YEYo")
+        assert got["vid"] == "lyricVideo1", ("다른 곡·노래방 말고 같은 노래 가사 영상", got)
+        assert not any(u.endswith("=aFtwKu-YEYo") for u in FakeYDL.log), ("없는 그 영상은 다시 안 두드림", FakeYDL.log)
+        FakeYDL.GONE = {"aFtwKu-YEYo", "lyricVideo1"}
+        FakeYDL.SEARCH[("sc", music.clean_title(title))] = [sc(40, "Daryl Ong - Stop My Heart", 246)]
+        got = y.fallback(title, 245, "aFtwKu-YEYo")
+        assert got["vid"] == "sc40", ("기본 음원에 다른 영상이 다 없으면 대체 음원", got)
+    try:
+        with_fake_ydl(run)
+    finally:
+        FakeYDL.YT_BLOCKED, FakeYDL.GONE = True, set()
+
+
+@test
+async def player_swaps_gone_track_for_another_upload():
+    db = await make_db()
+    clock = Clock()
+
+    class Src(FakeSource):
+        def fetch(self, vid):
+            if vid == "aFtwKu-YEYo":
+                raise music.MusicError("gone", "이 영상은 지금 받을 수 없어요.")
+            return super().fetch(vid)
+
+        def fallback(self, title, ref_sec=0, vid=None):
+            self.asked = (title, ref_sec, vid)
+            return {"title": "Stop My Heart (가사)", "url": music.WATCH.format("lyricVideo1"), "vid": "lyricVideo1",
+                    "duration": 269}
+    said = []
+
+    async def say(kind, chat_id, row, why=""):
+        said.append((kind, dict(row)))
+
+    async def send(f):
+        pass
+
+    async def sleep(s):
+        clock.t += s
+        await asyncio.sleep(0.001)
+    src = Src(tempfile.mkdtemp())
+    pl = music.Player(db, CHAT, send, source=src, announce=say, decoder=FakeDecoder, clock=clock, sleep=sleep, poll=0.02)
+    await musicq.add(db, CHAT, title="Stop My Heart", url="u", vid="aFtwKu-YEYo", duration=245, by_id=1, by_name="a")
+    task = asyncio.create_task(pl.run())
+    await until(lambda: said)
+    assert said[0][0] == "now" and said[0][1]["vid"] == "lyricVideo1", said
+    assert src.asked == ("Stop My Heart", 245, "aFtwKu-YEYo"), "없는 영상이면 그 영상 번호를 넘겨 다른 영상부터"
+    pl.stop("end")
+    await task
+
+
+@test
 async def player_swaps_blocked_track_for_the_same_song_elsewhere():
     db = await make_db()
     clock = Clock()
@@ -986,7 +1063,7 @@ async def player_swaps_blocked_track_for_the_same_song_elsewhere():
                 raise music.MusicError("blocked", "막힘")
             return super().fetch(vid)
 
-        def fallback(self, title, ref_sec=0):
+        def fallback(self, title, ref_sec=0, vid=None):
             self.asked = (title, ref_sec)
             return {"title": "밤편지 - 아이유", "url": music.ALT_TRACK.format(3), "vid": "sc3", "duration": 252}
     said = []

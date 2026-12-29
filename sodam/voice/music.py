@@ -168,6 +168,12 @@ WAY_GAP = 0.7                    # 다시 두드리기 전 쉬는 초
 GONE_MAX = 3                     # '이 영상 없음'이 이만큼 나오면 더 안 두드림 (길·쿠키 바꿔도 같으면 진짜 없는 영상)
 
 
+def _gone(msg: str) -> bool:
+    """'이 영상 없음' — 서버(독일) 쪽에서 막힌 음악 영상도 이렇게 온다 (서버 실측 2026-12-29: 같은 노래 다른 영상은 받아짐)."""
+    m = msg.lower()
+    return "video is not available" in m or "video unavailable" in m
+
+
 def _way_retry(msg: str) -> bool:
     """우회 길에서 다시 두드려 볼 오류: '봇이냐?'·받기 403·같은 영상이 길에 따라 '없음' (실측: 한 길은 없음, 다른 길은 됨)."""
     m = msg.lower()
@@ -335,7 +341,9 @@ class Source:
                 warprotate.mark_blocked(w)
             raise MusicError("blocked", "음원 서버가 잠깐 막혔어요. 잠시 뒤 다시 신청해 주세요.")   # 운영자 안내는 오너 1:1 로만 (worker)
         log.info("%s 못 가져옴: %s", where, _short(last, 300))
-        raise MusicError("download", f"노래를 못 가져왔어요: {_short(_hide_src(last))}")
+        if _gone(last):
+            raise MusicError("gone", "이 영상은 지금 받을 수 없어요.")   # Player 가 같은 노래 다른 영상을 찾는다
+        raise MusicError("download", "노래를 못 가져왔어요. 잠시 뒤 다시 신청해 주세요.")   # 영어 오류 글은 방에 안 띄움 (기록에만)
 
     def _info(self, ydl, url: str) -> dict:
         info = ydl.extract_info(url, download=False)
@@ -455,8 +463,47 @@ class Source:
         raise MusicError("not_found", f"'{_short(ref_title or req.text, 40)}' — 지금은 이 노래를 못 가져왔어요. "
                          "잠시 뒤 다시 신청해 주세요.")
 
-    def fallback(self, title: str, ref_sec: int = 0) -> dict:
-        """받으려던 곡이 막힘 → 대체 음원에서 같은 노래 (Player 가 부름)."""
+    def other_copy(self, title: str, vid: str, ref_sec: int = 0) -> dict | None:
+        """기본 음원의 그 영상만 '없음'(지역 막힘 등) → 기본 음원에서 같은 노래의 다른 영상 (가사 영상·다른 올린 사람).
+        가수·노래 두 쪽 다 맞고(musicmatch.same_song) 길이가 비슷하고, 실제로 정보가 받아지는 것만. 없으면 None."""
+        req = mm.parse("")
+        try:
+            res = self._run(lambda y: y.extract_info(f"ytsearch{SEARCH_N}:{clean_title(title)}", download=False),
+                            extract_flat="in_playlist")
+        except MusicError as e:
+            log.info("다른 영상 찾기 검색 실패: %s", e)
+            return None
+        tried = 0
+        for e in (res or {}).get("entries") or []:
+            cid = str((e or {}).get("id") or "")
+            if not cid or cid == vid:
+                continue
+            dur = int(e.get("duration") or 0)
+            if dur > self.max_sec or (ref_sec and dur and abs(dur - ref_sec) > max(30, ref_sec * 0.2)):
+                continue
+            ctitle = str(e.get("title") or "")
+            if mm.kind(ctitle, title, title) or mm.odd_version(ctitle, title):
+                continue                                  # 커버·라이브·노래방·방송 무대는 안 바꿔 틂
+            if not mm.same_song(ctitle, title, req)[0]:
+                continue
+            if tried >= ALT_TRY:
+                break
+            tried += 1
+            try:
+                info = self._check(self._run(lambda y, u=WATCH.format(cid): self._info(y, u)))   # 실제로 받아지나·라이브·길이
+                return {"title": ctitle[:200] or info["title"], "url": WATCH.format(cid), "vid": cid,
+                        "duration": dur or info["duration"]}
+            except MusicError as err:
+                log.info("다른 영상 후보 건너뜀 %s: %s", cid, err)
+        return None
+
+    def fallback(self, title: str, ref_sec: int = 0, vid: str | None = None) -> dict:
+        """받으려던 곡을 못 받음 → 같은 노래를 다른 곳에서 (Player 가 부름).
+        vid 가 있으면('이 영상만 없음') 기본 음원의 다른 영상부터, 없으면(막힘) 바로 대체 음원."""
+        if vid:
+            got = self.other_copy(title, vid, ref_sec)
+            if got:
+                return got
         return self.alt_for(title, mm.parse(""), ref_sec)
 
     def _entries(self, url: str) -> list[dict]:
@@ -1186,9 +1233,12 @@ class Player:
                 try:
                     path = await self._or_stop(asyncio.to_thread(self.source.fetch, row["vid"]))
                 except MusicError as e:          # 기본 음원이 막음 → 같은 노래를 대체 음원에서 (쿠키 없을 때 실측 전부 막힘)
-                    if e.code != "blocked" or not hasattr(self.source, "fallback"):
+                    if e.code not in ("blocked", "gone") or not hasattr(self.source, "fallback"):
                         raise
-                    alt = await self._or_stop(asyncio.to_thread(self.source.fallback, row["title"], int(row["duration"] or 0)))
+                    # '이 영상만 없음'(서버 쪽 지역 막힘 등, 2026-12-29 일루왕) → 같은 노래의 다른 영상부터
+                    alt = await self._or_stop(asyncio.to_thread(
+                        self.source.fallback, row["title"], int(row["duration"] or 0),
+                        row["vid"] if e.code == "gone" else None))
                     path = await self._or_stop(asyncio.to_thread(self.source.fetch, alt["vid"]))
                     await musicq.set_track(self.db, row["id"], alt["title"], alt["url"], alt["vid"], alt["duration"])
                     row.update(title=alt["title"], url=alt["url"], vid=alt["vid"], duration=alt["duration"])

@@ -1010,6 +1010,7 @@ openai/codex 소스(turn.rs 루프·gpt_5_2_prompt.md·memories)와 서버 7일 
   ⑥ 우회 길 막힘은 잠깐씩 왔다 감 → 우회 길이 있으면 기본 음원 쉬는 시간 1시간 → 5분(PROXY_RETRY).
   ⑦ (2026-10-12 '기본 음원 막혔다') '봇이냐?' 막힘은 **요청마다 무작위** (같은 길·같은 곡 5번 → 2/5·4/5) → `Source._run` 이 길을 번갈아 WAY_ROUNDS 3바퀴
   (_way_retry: 봇이냐?·받기 403·'video is not available'), 다른 오류는 그 길만 dead. 쿠키 3개는 그날 전부 막힘(새 쿠키 필요).
+  ⑧ (2026-12-29 일루왕 '⚠️ 못 틀었어요: Stop My Heart / 노래를 못 가져왔어요: Video unavailable…' 영어 오류) 그 영상만 '이 영상 없음' — 서버 실측: 우회 길 둘 다 같은 답, 같은 노래 다른 영상(가사 영상)·다른 곡(Rick Astley)은 받아짐 → 서버(독일)에서 막힌 음악 영상으로 추정. 예전엔 'blocked' 만 다른 곳에서 찾고 이건 영어 오류를 그대로 방에 띄웠음. → `_run` 이 '없음'이면 MusicError("gone", 한국말), Player 가 gone 이면 `Source.fallback(title, sec, vid)` = `other_copy`(기본 음원에서 같은 노래 다른 영상, same_song·길이 ±20%·커버/노래방 제외·그 영상 제외) → 없으면 대체 음원. 'download' 안내도 영어 원문 대신 한국말(원문은 기록에만). tests/test_music.py gone_video_*·player_swaps_gone_* · 뮤테이션 7개.
   ③ 소리 줄로 보내는 곳은 `Worker._mic` 하나, 1초 120조각↑ 이면 '소리 조각 너무 많음' 기록 · ④ 우회 길 IPv4 만(소리 받기 403) · stereo=1 은 끔(의심).
 - **3차 (2026-10-09, tests/test_music_xfade.py · test_music.py, 뮤테이션 30여 개)**: ① 다음 곡을 미리 받고·크기 재고·풀어 둠(`Player._prefetch` → `_next`)
   → 넘어가거나 넘길 때 다시 안 엶(`_take_ready`) ② 곡마다 크기(LUFS, `Source.loudness` 가 fetcher 자식에서 ffmpeg ebur128, 메모 data/music/.loud/)
