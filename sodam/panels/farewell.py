@@ -12,11 +12,11 @@ from telegram import Message
 from telegram.error import TelegramError
 
 from .. import farewell, menu
-from ..greet import MAX_BUTTONS, clean_buttons, parse_buttons
+from ..greet import BUTTON_HELP, MAX_BUTTONS, button_lines, clean_buttons
 from ..menu import B, HubItem, PanelCtx, Route, Screen
 from ..styles import STYLES
 from ..util import esc, josa
-from .greet import CLOSE_TTL, _admin_name, _save
+from .greet import CLOSE_TTL, _admin_name, _save, save_buttons
 
 PARTS = {"t": "📄 문구", "b": "🔗 URL 버튼"}
 
@@ -41,12 +41,16 @@ async def s_fw(c: PanelCtx) -> Screen:
                      f"<i>{esc(farewell.template_of(s))}</i>")
     lines.append("✏️ 문구에 쓸 수 있는 칸: <code>{name}</code> 이름 · <code>{username}</code> @아이디 · "
                  "<code>{id}</code> 숫자 ID · <code>{count}</code> 남은 멤버 수 · <code>{time}</code> 나간 시각")
-    lines.append(f"🔗 URL 버튼: {len(btns)}개" if btns else "🔗 URL 버튼: 없음")
+    if btns:
+        lines.append(f"🔗 URL 버튼 {len(btns)}/{MAX_BUTTONS}개 (↳ = 앞 버튼과 같은 줄):")
+        lines += button_lines(s["farewell_buttons"])
+    else:
+        lines.append("🔗 URL 버튼: 없음")
     lines.append("🆔 나간 사람의 숫자 ID·@아이디 줄이 항상 붙어요 (사칭·먹튀 확인용).")
     rows = [menu._preset_row(s, cid, "farewell_mode"), menu._preset_row(s, cid, "farewell_delete_after"),
             [B("📄 문구 수정" if tpl else "📄 문구 쓰기", f"m:in:{cid}:fwt")] + ([B("🗑 삭제", f"m:fwd:{cid}:t")] if tpl else []),
-            [B("🔗 URL 버튼 수정" if btns else "🔗 URL 버튼 추가", f"m:in:{cid}:fwb")]
-            + ([B("🗑 삭제", f"m:fwd:{cid}:b")] if btns else []),
+            [B("➕ URL 버튼 더 넣기" if btns else "🔗 URL 버튼 추가", f"m:in:{cid}:fwb")]
+            + ([B("🗑 전부 삭제", f"m:fwd:{cid}:b")] if btns else []),
             [B("👀 미리보기 (1:1로 받기)", f"m:fwv:{cid}")],
             menu._back(cid)]
     return Screen("\n".join(lines), menu._kb(rows))
@@ -107,12 +111,8 @@ async def in_text(c: PanelCtx, msg: Message) -> tuple[bool, str]:
 
 
 async def in_buttons(c: PanelCtx, msg: Message) -> tuple[bool, str]:
-    btns, err = parse_buttons(msg.text or "")
-    if err:
-        return False, "❌ " + err
-    # 버튼은 [글자, 주소] 또는 [글자, 주소, 이모지id(, 색)] — 주소는 늘 2번째 칸 (2칸 unpack 하면 3·4칸에서 터짐)
-    await _save(c, f"farewell_buttons={len(btns)}개 " + ", ".join(b[1] for b in btns), farewell_buttons=btns)
-    return True, f"✅ URL 버튼 {len(btns)}개를 저장했어요."
+    """입장 인사와 같은 입력 (여러 줄·| 로 한 줄에 여러 개·🔵🟢🔴 색·프리미엄 이모지 아이콘, 보낼 때마다 쌓기)."""
+    return await save_buttons(c, msg, "farewell_buttons")
 
 
 menu.register_hub(HubItem(22, "fw", "👋 퇴장 인사"))
@@ -129,6 +129,4 @@ menu.register_input("fwt", (
     "예: <code>{name}님이 나가셨어요. 현재 {count}명</code>\n"
     f"<code>{{id}}</code> 가 없으면 맨 아래에 🆔 줄을 붙여요. (최대 {farewell.MAX_TEMPLATE}자)"), "fw", in_text, s_fw)
 menu.register_input("fwb", (
-    f"🔗 <b>URL 버튼</b>을 한 줄에 하나씩 보내주세요. (최대 {MAX_BUTTONS}개, 기존 버튼은 전부 바뀌어요)\n"
-    "<code>공지 채널 - https://t.me/sodam_notice</code>\n"
-    "주소는 <code>https://</code> 또는 <code>tg://</code> 만 돼요. 버튼 글자는 30자까지."), "fw", in_buttons, s_fw)
+    "🔗 퇴장 인사에 붙일 <b>URL 버튼</b>을 보내주세요.\n" + BUTTON_HELP), "fw", in_buttons, s_fw, keep=True)

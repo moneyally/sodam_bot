@@ -16,7 +16,7 @@ from telegram.error import TelegramError
 
 from .. import mediastore, menu
 from ..greet import (FALLBACKS, MAX_BUTTONS, MAX_TEMPLATE, MEDIA_TYPES, button_rows, clean_buttons, copy_of, copy_snap,
-                     fill, media_of, parse_buttons, rich_template, send_greeting, send_rich, send_snap, snapshot_of,
+                     fill, media_of, parse_buttons, add_buttons, button_lines, BUTTON_HELP, rich_template, send_greeting, send_rich, send_snap, snapshot_of,
                      with_names)
 from ..menu import B, HubItem, PanelCtx, Route, Screen
 from ..util import esc, html_balanced, josa, mention, rich_html, user_name
@@ -126,12 +126,9 @@ async def s_buttons(c: PanelCtx) -> Screen:
     s = await c.svc.db.get_settings(c.cid)
     btns = clean_buttons(s["greet_buttons"])
     if btns:
-        lines = [f"🔗 <b>URL 버튼</b> ({len(btns)}/{MAX_BUTTONS})", ""]
-        _color = {"primary": "🔵 ", "success": "🟢 ", "danger": "🔴 "}
-        lines += [f"{i}. {'↳ ' if same else ''}{_color.get(style, '')}{'✨ ' if icon else ''}{esc(t)} → <code>{esc(u)}</code>"
-                  for i, (t, u, icon, style, same) in enumerate(btns, 1)]
-        lines.append("\n아래가 인사에 붙는 실제 모양이에요 (눌러서 주소 확인 가능).")
-        rows = button_rows(s) + [[B("✏️ 수정", f"m:in:{c.cid}:wb"), B("🗑 삭제", f"m:wd:{c.cid}:b")]]
+        lines = [f"🔗 <b>URL 버튼</b> ({len(btns)}/{MAX_BUTTONS})", ""] + button_lines(s["greet_buttons"])
+        lines.append("\n아래가 인사에 붙는 실제 모양이에요 (눌러서 주소 확인 가능). ↳ = 앞 버튼과 같은 줄")
+        rows = button_rows(s) + [[B("➕ 버튼 더 넣기", f"m:in:{c.cid}:wb"), B("🗑 전부 삭제", f"m:wd:{c.cid}:b")]]
     else:
         lines = ["🔗 <b>URL 버튼</b>: 없음", "", f"인사 아래에 링크 버튼을 {MAX_BUTTONS}개까지 붙일 수 있어요."]
         rows = [[B("➕ 추가", f"m:in:{c.cid}:wb")]]
@@ -267,14 +264,23 @@ async def in_media(c: PanelCtx, msg: Message) -> tuple[bool, str]:
     return True, f"✅ {MEDIA_OBJ[kind]} 인사에 붙였어요." + note
 
 
-async def in_buttons(c: PanelCtx, msg: Message) -> tuple[bool, str]:
-    btns, err = parse_buttons(msg.text or "", msg.entities)
+async def save_buttons(c: PanelCtx, msg: Message, key: str) -> tuple[bool, str]:
+    """입장·퇴장 인사 URL 버튼 공통 — 예약공지 마법사처럼 보낼 때마다 뒤에 쌓음 ('비우기' 면 다 지움)."""
+    s = await c.svc.db.get_settings(c.cid)
+    btns, added, err = add_buttons(s[key], msg.text or "", msg.entities)
     if err:
         return False, "❌ " + err
-    await _save(c, f"greet_buttons={len(btns)}개 " + ", ".join(b[1] for b in btns), greet_buttons=btns)
-    n_icon = sum(1 for b in btns if len(b) >= 3 and b[2])
+    await _save(c, f"{key}={len(btns)}개 " + ", ".join(b[1] for b in btns[-added:] if added), **{key: btns})
+    if not added:
+        return True, "🗑 URL 버튼을 다 비웠어요. 새로 보내면 처음부터 쌓여요."
+    n_icon = sum(1 for b in btns[-added:] if len(b) >= 3 and b[2])
     extra = (f"\n✨ 프리미엄 이모지 {n_icon}개 붙였어요 (봇 주인이 프리미엄이 아니면 텔레그램이 빼고 보여 줘요)." if n_icon else "")
-    return True, f"✅ URL 버튼 {len(btns)}개를 저장했어요.{extra}"
+    return True, (f"✅ 버튼 {added}개 추가 — 지금 <b>{len(btns)}개</b> (최대 {MAX_BUTTONS}개){extra}\n"
+                  + "\n".join(button_lines(btns)))
+
+
+async def in_buttons(c: PanelCtx, msg: Message) -> tuple[bool, str]:
+    return await save_buttons(c, msg, "greet_buttons")
 
 
 async def in_copy(c: PanelCtx, msg: Message) -> tuple[bool, str]:
@@ -315,13 +321,4 @@ menu.register_input("wc", (
     "다른 봇이 올린 안내 글도 돼요. 영상·움직이는 이모지·서식이 그대로 복사돼요 (이름 태그는 안 붙어요)."),
     "w", in_copy, s_editor, media=True)
 menu.register_input("wb", (
-    f"🔗 <b>URL 버튼</b>을 한 줄에 하나씩 보내주세요. (최대 {MAX_BUTTONS}개, 기존 버튼은 보낸 것으로 전부 바뀌어요)\n"
-    "<code>공지 채널 - https://t.me/sodam_notice</code>\n"
-    "<code>홈페이지 - https://example.com</code>\n"
-    "주소는 <code>https://</code> 또는 <code>tg://</code> 만 돼요. 버튼 글자는 30자까지.\n"
-    "↔️ 한 줄에 <b>2개 이상</b> 나란히 놓으려면 <code>|</code> 로 나눠요 "
-    "(예: <code>렛츠벳 - 주소 | 벳더블유 - 주소</code>). 어떤 줄은 1개, 어떤 줄은 2개 — 자유 배치.\n"
-    "🎨 줄 <b>맨 앞에 색 이모지</b>를 붙이면 버튼 색이 바뀌어요: 🔵 파랑 · 🟢 초록 · 🔴 빨강 "
-    "(예: <code>🔵 문의 - https://t.me/아이디</code>)\n"
-    "✨ 버튼 글자 <b>맨 앞에 프리미엄(움직이는) 이모지</b>를 붙여 보내면 그 버튼 앞 아이콘으로 달려요 "
-    "(보통 이모지는 글자에 그냥 쓰면 돼요)."), "w", in_buttons, s_editor)
+    "🔗 입장 인사에 붙일 <b>URL 버튼</b>을 보내주세요.\n" + BUTTON_HELP), "w", in_buttons, s_buttons, keep=True)

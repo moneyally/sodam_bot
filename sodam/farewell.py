@@ -24,7 +24,7 @@ from telegram import InlineKeyboardMarkup
 from telegram.error import BadRequest, TelegramError
 
 from . import mediastore, persist, raid
-from .greet import _render_buttons, button_rows as _greet_rows, norm_placeholders
+from .greet import _render_buttons, norm_placeholders, rows_for, send_buttons
 from .settings import max_text, register_setting
 from .util import esc, send_retry, user_name
 
@@ -69,8 +69,8 @@ def template_of(s: dict) -> str:
     return s.get("farewell_template") or DEFAULTS.get(s.get("style"), DEFAULTS["polite"])
 
 
-def button_rows(s: dict):
-    return _greet_rows({"greet_buttons": s.get("farewell_buttons")})
+def button_rows(s: dict, icons: bool = True):
+    return rows_for(s.get("farewell_buttons"), icons)
 
 
 def render(template: str, people: list[tuple[int, str, str | None]], count: int | None = None, extra: int = 0,
@@ -169,8 +169,7 @@ async def flush(context, chat_id: int) -> None:
             count = await bot.get_chat_member_count(chat_id)
         except TelegramError:
             pass
-    rows = button_rows(s)
-    kb = InlineKeyboardMarkup(rows) if rows else None
+    value = s.get("farewell_buttons")
     from datetime import datetime
     text = render(tpl, people, count, extra, datetime.now(svc.cfg.tz).strftime("%Y-%m-%d %H:%M"))
     kind, fid = s.get("farewell_media_type"), s.get("farewell_media_id")
@@ -178,12 +177,12 @@ async def flush(context, chat_id: int) -> None:
         sent = None
         if kind in mediastore.KINDS and fid and len(html.unescape(re.sub(r"<[^>]+>", "", text))) <= 1024:
             try:   # 영상·사진에 문구를 설명으로 (인사와 같은 mediastore — 봇이 바뀌어도 보관 원본으로)
-                sent = await send_retry(lambda: mediastore.send(bot, svc.db, kind, chat_id, fid, caption=text,
-                                                                parse_mode="HTML", reply_markup=kb))
+                sent = await send_buttons(lambda kb: mediastore.send(bot, svc.db, kind, chat_id, fid, caption=text,
+                                                                     parse_mode="HTML", reply_markup=kb), value)
             except BadRequest as e:
                 log.warning("farewell media failed, text only: %s", e)
         if sent is None:
-            sent = await send_retry(lambda: bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=kb))
+            sent = await send_buttons(lambda kb: bot.send_message(chat_id, text, parse_mode="HTML", reply_markup=kb), value)
     except TelegramError as e:
         log.warning("farewell send failed in %s: %s", chat_id, e)
         return

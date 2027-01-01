@@ -384,5 +384,54 @@ async def color_or_emoji_buttons_save_without_unpack_error():
     saved = (await svc.db.get_settings(CHAT))["farewell_buttons"]
     assert len(saved) == 2 and saved[0][1] == "https://t.me/notice", saved
 
+
+@test
+async def buttons_pile_up_with_rows_colors_and_icons():
+    """퇴장 인사 URL 버튼도 예약공지 마법사처럼: 보낼 때마다 쌓임 · | 로 한 줄에 여러 개 · 🔵🟢🔴 색 ·
+    프리미엄 이모지 아이콘(예전 퇴장 인사는 이모지를 안 읽었음) (2027-01-01 오너)."""
+    from telegram import MessageEntity
+    svc, bot, ctx = await setup()
+    await press(svc, bot, ADMIN, f"m:in:{CHAT}:fwb")
+    msg = FakeMsg(ADMIN, fake_user(ADMIN, "방장"), "공지 - https://t.me/notice")
+    await handlers.on_private(SimpleNamespace(message=msg), ctx)
+    assert ADMIN in svc.inputs and "1개 추가" in msg.replies[-1]
+    line = "⭐ 렛츠벳 - https://t.me/b | 🔴 문의 - https://t.me/d"
+    ent = MessageEntity("custom_emoji", 0, 1, custom_emoji_id="5368324170671202286")
+    msg = FakeMsg(ADMIN, fake_user(ADMIN, "방장"), line, entities=[ent])
+    await handlers.on_private(SimpleNamespace(message=msg), ctx)
+    assert "2개 추가" in msg.replies[-1] and "3개" in msg.replies[-1], msg.replies[-1]
+    saved = (await svc.db.get_settings(CHAT))["farewell_buttons"]
+    assert [b[1] for b in saved] == ["https://t.me/notice", "https://t.me/b", "https://t.me/d"]
+    assert saved[1][0] == "렛츠벳" and saved[1][2] == "5368324170671202286" and saved[2][3] == "danger"
+    await press(svc, bot, ADMIN, f"m:ind:{CHAT}:fwb")
+    assert ADMIN not in svc.inputs
+    await service_left(ctx, fake_user(180, "버튼"))
+    kb = farewells(bot)[0][3]["reply_markup"]
+    assert [len(r) for r in kb.inline_keyboard] == [1, 2]
+    assert kb.inline_keyboard[1][1].style == "danger"
+
+
+@test
+async def refused_premium_icon_still_sends_farewell():
+    """봇 주인이 프리미엄이 아니면 텔레그램이 버튼 아이콘을 거절 → 예전엔 퇴장 인사가 통째로 안 나갔음.
+    이제 아이콘만 빼고 한 번 더 보냄 (입장 인사와 같은 send_buttons)."""
+    from sodam import greet
+    greet._icons_off[0] = False
+    svc, bot, ctx = await setup(farewell_buttons=[["문의", "https://t.me/d", "5368324170671202286", None, False]])
+    real = FakeBot.send_message.__get__(bot)
+
+    async def picky(chat_id, text, **kw):
+        kb = kw.get("reply_markup")
+        if kb and any((b.api_kwargs or {}).get("icon_custom_emoji_id") for r in kb.inline_keyboard for b in r):
+            raise BadRequest("Bad Request: custom emoji icon requires premium")
+        return await real(chat_id, text, **kw)
+    bot.send_message = picky
+    try:
+        await service_left(ctx, fake_user(190, "아이콘"))
+        sent = farewells(bot)
+        assert len(sent) == 1 and [b.url for r in sent[0][3]["reply_markup"].inline_keyboard for b in r] == ["https://t.me/d"]
+    finally:
+        greet._icons_off[0] = False
+
 if __name__ == "__main__":
     sys.exit(1 if asyncio.run(run_all()) else 0)

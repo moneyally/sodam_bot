@@ -155,11 +155,13 @@ async def edit_buttons_and_reject_bad_input():
     assert (await db.get_settings(CHAT))["greet_buttons"] == []
     reply = (await dm("📢 공지 - https://t.me/sodam_notice\n\n규칙 & 안내 - HTTPS://example.com/r?a=1&b=2\n"
                       "봇 - tg://resolve?domain=sodam_ai_bot"))[0]
-    assert "3개" in reply and 1 not in svc.inputs
+    assert "3개" in reply and 1 in svc.inputs          # 예약공지 마법사처럼 입력은 열어 둠 (또 보내면 쌓임)
     saved = (await db.get_settings(CHAT))["greet_buttons"]
     assert saved == [["📢 공지", "https://t.me/sodam_notice"], ["규칙 & 안내", "https://example.com/r?a=1&b=2"],
                      ["봇", "tg://resolve?domain=sodam_ai_bot"]]
     assert any(d.startswith("greet_buttons=3개") for d in await mod_details(db))
+    await press(svc, bot, 1, f"m:ind:{CHAT}:wb")                        # ✅ 다 넣었어요 → 입력 닫힘
+    assert 1 not in svc.inputs
     q = await press(svc, bot, 1, f"m:wb:{CHAT}")                         # 보기: 목록 + 실제 버튼
     assert "규칙 &amp; 안내" in q.edits[-1] and "a=1&amp;b=2" in q.edits[-1]
     assert [b.url for b in buttons(q.kb) if b.url] == [u for _, u in saved]
@@ -173,6 +175,33 @@ async def edit_buttons_and_reject_bad_input():
     # 위험한 건 여전히 거부
     assert normalize_url("javascript:alert(1)") is None and normalize_url("https://a@b.com/") is None
     assert normalize_url("ftp://x.com") is None
+
+
+@test
+async def buttons_pile_up_like_the_announce_wizard():
+    """예약공지 마법사처럼 보낼 때마다 뒤에 쌓임 — 한 줄에 | 로 2·3개, 색, '비우기' (2027-01-01 오너 '1개 말고 2개 3개도').
+    예전엔 보낼 때마다 전부 갈아엎어서 하나씩 보내면 마지막 1개만 남았음."""
+    db, svc, bot, _ = await setup()
+    dm = dm_sender(svc, bot)
+    q = await press(svc, bot, 1, f"m:in:{CHAT}:wb")
+    assert "|" in q.edits[-1] and "🔵" in q.edits[-1] and "쌓여요" in q.edits[-1]
+    r1 = (await dm("공지 - https://t.me/a"))[0]
+    assert 1 in svc.inputs and "1개 추가" in r1, r1
+    r2 = (await dm("🔵 렛츠벳 - https://t.me/b | 🟢 벳더블유 - https://t.me/c | 🔴 문의 - https://t.me/d"))[0]
+    assert "3개 추가" in r2 and "4개" in r2, r2
+    saved = (await db.get_settings(CHAT))["greet_buttons"]
+    assert [b[1] for b in saved] == ["https://t.me/a", "https://t.me/b", "https://t.me/c", "https://t.me/d"]
+    from sodam.greet import button_rows
+    rows = button_rows({"greet_buttons": saved})
+    assert [len(r) for r in rows] == [1, 3]                                  # 앞 메시지 버튼 줄 + 한 줄에 3개
+    assert [b.style for b in rows[1]] == ["primary", "success", "danger"]
+    r3 = (await dm("비우기"))[0]
+    assert "비웠어요" in r3 and (await db.get_settings(CHAT))["greet_buttons"] == []
+    await dm("\n".join(f"b{i} - https://example.com/{i}" for i in range(50)))
+    over = (await dm("하나 더 - https://example.com/x"))[0]
+    assert "❌" in over and len((await db.get_settings(CHAT))["greet_buttons"]) == 50   # 최대 넘으면 안 넣음
+    q = await press(svc, bot, 1, f"m:ind:{CHAT}:wb")
+    assert 1 not in svc.inputs and "URL 버튼" in q.edits[-1]
 
 
 @test

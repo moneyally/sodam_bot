@@ -681,6 +681,9 @@ INPUT_HANDLERS: dict[str, tuple[Callable[[PanelCtx, Message], Awaitable[tuple[bo
     "bw": (_add_words, s_words), "dom": (_add_domains, s_domains),
 }
 INPUT_OPTS: dict[str, tuple[bool, int]] = {}  # kind → (미디어 허용, 권한). 기본 (False, ADMIN)
+# 계속 받기: 성공해도 입력을 닫지 않고 또 보내면 이어서 받음 → [✅ 다 넣었어요](m:ind) 로 끝
+# (예약공지 마법사의 버튼 쌓기처럼 — 인사·퇴장 인사 URL 버튼, 2027-01-01 오너 '1개 말고 2개 3개도')
+INPUT_KEEP: set[str] = set()
 
 
 async def handle_input(svc: Services, bot: Bot, msg: Message) -> bool:
@@ -724,11 +727,30 @@ async def handle_input(svc: Services, bot: Bot, msg: Message) -> bool:
             svc.inputs.save(user.id)
         await msg.reply_text(result + "\n다시 보내주거나 <code>취소</code>", parse_mode="HTML")
         return True
+    if p.kind in INPUT_KEEP:   # 계속 받기: 입력은 열어 둔 채 '더 보내면 추가' + 끝내기 버튼
+        p.expires = now + 300
+        if hasattr(svc.inputs, "save"):
+            svc.inputs.save(user.id)
+        done = _kb([[B("✅ 다 넣었어요", f"m:ind:{p.chat_id}:{p.kind}")]])
+        await msg.reply_text(result + "\n\n➕ 더 보내면 뒤에 이어서 추가돼요. 다 됐으면 아래 버튼을 눌러 주세요.",
+                             parse_mode="HTML", reply_markup=done)
+        return True
     svc.inputs.pop(user.id, None)
     screen = await screen_fn(c)
     await send_panel(svc, bot, user.id, lambda: msg.reply_text(result + ("\n\n" + screen.text if screen.text else ""), parse_mode="HTML",
                                                                reply_markup=screen.kb))
     return True
+
+
+async def r_input_done(c: PanelCtx) -> Screen:
+    """계속 받기 입력 끝 (m:ind:<방>:<kind>) — 기다리던 입력을 닫고 그 화면으로."""
+    kind = c.arg(0)
+    if kind not in INPUT_KEEP:
+        return Screen(None)
+    p = c.svc.inputs.get(c.uid)
+    if p and p.kind == kind:
+        c.svc.inputs.pop(c.uid, None)
+    return await INPUT_HANDLERS[kind][1](c)
 
 
 # ── 확장 등록 (sodam/panels/*.py 가 import 될 때 호출) ─────
@@ -759,12 +781,16 @@ def register_preset(key: str, options: list[tuple[str, str]], screen: str) -> No
 
 def register_input(kind: str, prompt: str, back: str,
                    handler: Callable[[PanelCtx, Message], Awaitable[tuple[bool, str]]],
-                   screen: Handler, *, media: bool = False, need: int = ADMIN) -> None:
+                   screen: Handler, *, media: bool = False, need: int = ADMIN, keep: bool = False) -> None:
     """글자 입력 흐름. m:in:<방ID>:<kind> 로 시작. handler(c, msg) → (성공?, 안내문).
-    media=True 면 사진·영상만 온 메시지도 handler 로 넘긴다 (인사 편집기 등)."""
+    media=True 면 사진·영상만 온 메시지도 handler 로 넘긴다 (인사 편집기 등).
+    keep=True 면 성공해도 입력을 열어 두고 또 받음 (버튼 쌓기) — [✅ 다 넣었어요] 로 끝."""
     INPUT_PROMPTS[kind] = (prompt, back)
     INPUT_HANDLERS[kind] = (handler, screen)
     INPUT_OPTS[kind] = (media, need)
+    if keep:
+        INPUT_KEEP.add(kind)
+        ROUTES.setdefault("ind", Route(r_input_done, need))
 
 
 def register_token_action(action: str, fn: Callable[[PanelCtx, object], Awaitable[Screen]],
