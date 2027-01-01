@@ -214,5 +214,28 @@ async def old_one_time_channel_posts_still_listed():
     await w.db.close()
 
 
+@test
+async def channel_list_pages_through_every_channel():
+    """내 채널 목록이 20개에서 잘려 다음 쪽이 없던 것 (2027-01-01 오너: 49개 중 '전총업 제휴'가 안 보임)."""
+    w = await World().open()
+    for i in range(40):
+        await w.db._write("INSERT INTO channels(chat_id, title, active, can_post) VALUES(?,?,1,1)",
+                          (-1007000000000 - i, f"채널{i:02d}"))
+    await w.db._write("INSERT INTO channels(chat_id, title, active, can_post) VALUES(?,?,1,1)", (-1003938989188, "➜ 전총업 제휴"))
+    seen, page, guard = [], 0, 0
+    while guard < 10:
+        q = await w.press(1, f"m:chl:{page}")                    # 1 = 오너 (모든 채널)
+        seen += [b.text for r in q.kb.inline_keyboard for b in r if (b.callback_data or "").startswith("m:ch:")]
+        nxt = [b.callback_data for r in q.kb.inline_keyboard for b in r if b.text == "다음 ▶️"]
+        if not nxt:
+            break
+        page, guard = int(nxt[0].split(":")[2]), guard + 1
+    assert len(seen) == 42 and any("전총업 제휴" in t for t in seen), (len(seen), seen[-3:])   # 전부 보임 (뮤테이션: 쪽 넘기기 없으면 실패)
+    assert "(42개)" in shown(await w.press(1, "m:chl"))
+    q = await w.press(1, "m:chl:99")                             # 없는 쪽 = 마지막 쪽
+    assert "◀️ 이전" in labels(q) and "다음 ▶️" not in labels(q)
+    await w.db.close()
+
+
 if __name__ == "__main__":
     sys.exit(run_all())

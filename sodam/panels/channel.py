@@ -49,11 +49,22 @@ def scoped(fn, fresh: bool = False):
 
 
 # ── 목록 · 허브 ───────────────────────────────────────────
+LIST_PAGE = 15   # 내 채널 목록 한 쪽 (예전: 20개만 보이고 다음 쪽이 없어 49개 중 29개가 안 보였음, 2027-01-01 오너 '전총업 채널 없던데')
+
+
 async def s_list(c: PanelCtx) -> Screen:
     rows = await channel.mine(c.svc, c.bot, c.uid)
-    kb = [[B(("📢 " if r["active"] else "⚠️ ") + r["title"][:30], f"m:ch:{r['chat_id']}")] for r in rows[:20]]
+    pages = max(1, -(-len(rows) // LIST_PAGE))
+    page = min(max(to_int(c.arg(0)) or 0, 0), pages - 1)
+    part = rows[page * LIST_PAGE:(page + 1) * LIST_PAGE]
+    kb = [[B(("📢 " if r["active"] else "⚠️ ") + (r["title"] or str(r["chat_id"]))[:30], f"m:ch:{r['chat_id']}")] for r in part]
+    if pages > 1:
+        kb.append(([B("◀️ 이전", f"m:chl:{page - 1}")] if page else []) + [B(f"{page + 1}/{pages}", f"m:chl:{page}")]
+                  + ([B("다음 ▶️", f"m:chl:{page + 1}")] if page < pages - 1 else []))
     kb += [[InlineKeyboardButton("➕ 채널에 소담 추가", url=ADD_URL.format(c.bot.username))], [B("⬅️ 처음으로", "m:home")]]
-    text = ("📢 <b>내 채널</b>\n소담을 채널 관리자로 넣으면 자동으로 등록돼요." if rows else
+    text = (f"📢 <b>내 채널</b> ({len(rows)}개)\n소담을 채널 관리자로 넣으면 자동으로 등록돼요."
+            + ("\n⚠️ = 소담이 지금 그 채널 관리자가 아님 (목록 맨 뒤)" if any(not r["active"] for r in rows) else "")
+            if rows else
             "📢 관리 중인 채널이 없어요.\n아래 <b>➕ 채널에 소담 추가</b> → 채널 선택 → 관리자 권한(글 올리기·수정·삭제·초대)을 켜 주세요.")
     return Screen(text, _kb(kb))
 
