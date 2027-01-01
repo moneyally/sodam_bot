@@ -15,7 +15,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message
 from telegram.error import TelegramError
 
 from .. import mediastore, menu
-from ..greet import (FALLBACKS, MAX_BUTTONS, MAX_TEMPLATE, MEDIA_TYPES, button_rows, clean_buttons, copy_of, copy_snap,
+from ..greet import (FALLBACKS, MAX_BUTTONS, button_key, remove_button, MAX_TEMPLATE, MEDIA_TYPES, button_rows, clean_buttons, copy_of, copy_snap,
                      fill, media_of, parse_buttons, add_buttons, button_lines, BUTTON_HELP, rich_template, send_greeting, send_rich, send_snap, snapshot_of,
                      with_names)
 from ..menu import B, HubItem, PanelCtx, Route, Screen
@@ -81,7 +81,7 @@ async def s_editor(c: PanelCtx) -> Screen:
             [B("🖼 미디어 바꾸기" if media else "🖼 미디어 추가", f"m:in:{cid}:wm")]
             + ([B("👀 보기", f"m:wm:{cid}"), B("🗑 삭제", f"m:wd:{cid}:m")] if media else []),
             [B("🔗 URL 버튼 수정" if btns else "🔗 URL 버튼 추가", f"m:in:{cid}:wb")]
-            + ([B("👀 보기", f"m:wb:{cid}"), B("🗑 삭제", f"m:wd:{cid}:b")] if btns else []),
+            + ([B("👀 보기", f"m:wb:{cid}"), B("🗑 삭제", f"m:wbx:{cid}")] if btns else []),
             [B("📋 글 그대로 복사 바꾸기" if copied else "📋 글 그대로 복사해서 인사", f"m:in:{cid}:wc")]
             + ([B("🗑 복사 끄기", f"m:wd:{cid}:c")] if copied else []),
             [B(("✅" if s["greet_mention"] else "❌") + " 이름 태그", f"m:t:{cid}:greet_mention:{0 if s['greet_mention'] else 1}")],
@@ -128,11 +128,47 @@ async def s_buttons(c: PanelCtx) -> Screen:
     if btns:
         lines = [f"🔗 <b>URL 버튼</b> ({len(btns)}/{MAX_BUTTONS})", ""] + button_lines(s["greet_buttons"])
         lines.append("\n아래가 인사에 붙는 실제 모양이에요 (눌러서 주소 확인 가능). ↳ = 앞 버튼과 같은 줄")
-        rows = button_rows(s) + [[B("➕ 버튼 더 넣기", f"m:in:{c.cid}:wb"), B("🗑 전부 삭제", f"m:wd:{c.cid}:b")]]
+        rows = button_rows(s) + [[B("➕ 버튼 더 넣기", f"m:in:{c.cid}:wb"), B("🗑 골라서 삭제", f"m:wbx:{c.cid}")]]
     else:
         lines = ["🔗 <b>URL 버튼</b>: 없음", "", f"인사 아래에 링크 버튼을 {MAX_BUTTONS}개까지 붙일 수 있어요."]
         rows = [[B("➕ 추가", f"m:in:{c.cid}:wb")]]
     return Screen("\n".join(lines), _kb(rows + [_back(c.cid)]))
+
+
+# ── 🗑 골라서 지우기 (입장·퇴장 인사 URL 버튼 공통, 2027-01-01 오너 '삭제 누르면 골라서') ──
+PICK_KEYS = {"wbx": ("greet_buttons", "w", "wd"), "fwbx": ("farewell_buttons", "fw", "fwd")}   # 화면 → (설정, 뒤로, 전부 삭제)
+
+
+async def s_pick_delete(c: PanelCtx, code: str, toast: str | None = None) -> Screen:
+    key, back, all_del = PICK_KEYS[code]
+    btns = clean_buttons((await c.svc.db.get_settings(c.cid))[key])
+    if not btns:
+        screen = await menu.ROUTES[back].handler(c)
+        screen.toast = toast or "지울 버튼이 없어요."
+        return screen
+    lines = [f"🗑 <b>지울 버튼을 누르세요</b> ({len(btns)}개)", "누르면 그 버튼 하나만 바로 지워져요. ↳ = 앞 버튼과 같은 줄", ""]
+    lines += button_lines(btns)
+    rows = [[B(f"🗑 {i}. {'↳ ' if b[4] else ''}{b[0][:26]}", f"m:{code}:{c.cid}:{i - 1}:{button_key(b)}")]
+            for i, b in enumerate(btns, 1)]
+    rows.append([B("🗑 전부 삭제", f"m:{all_del}:{c.cid}:b"), B("⬅️ 뒤로", f"m:{back}:{c.cid}")])
+    return Screen("\n".join(lines), _kb(rows), toast=toast)
+
+
+def pick_route(code: str):
+    async def run(c: PanelCtx) -> Screen:
+        """m:<code>:<방> 목록 / m:<code>:<방>:<번호>:<지문> 그 버튼 하나 지우기 (지문이 안 맞으면 지우지 않고 새 목록)."""
+        key, _, _ = PICK_KEYS[code]
+        raw, fp = c.arg(0), c.arg(1)
+        if not raw:
+            return await s_pick_delete(c, code)
+        btns = clean_buttons((await c.svc.db.get_settings(c.cid))[key])
+        idx = int(raw) if raw.isdecimal() else -1
+        if not (0 <= idx < len(btns)) or button_key(btns[idx]) != fp:
+            return await s_pick_delete(c, code, "목록이 바뀌었어요. 다시 골라 주세요.")
+        left = remove_button(btns, idx)
+        await _save(c, f"{key}-={btns[idx][0][:30]}", **{key: left})
+        return await s_pick_delete(c, code, f"🗑 '{btns[idx][0][:20]}' 지웠어요")
+    return run
 
 
 # ── 미리보기 (1:1 로 새 메시지 + 🗑 닫기) ──────────────────
@@ -302,6 +338,7 @@ menu.register_screen("wt", s_text)
 menu.register_screen("wm", s_media)
 menu.register_screen("wb", s_buttons)
 menu.register_route("wd", Route(r_ask_delete))
+menu.register_route("wbx", Route(pick_route("wbx")))
 menu.register_route("wv", Route(r_view))
 menu.register_token_action("w_del", t_delete, fresh=True)
 menu.register_token_action("w_close", t_close, need=menu.PUBLIC)  # 자기 1:1 의 미리보기만 지움 (토큰이 사용자에 묶임)

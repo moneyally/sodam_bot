@@ -16,7 +16,7 @@ from ..greet import BUTTON_HELP, MAX_BUTTONS, button_lines, clean_buttons
 from ..menu import B, HubItem, PanelCtx, Route, Screen
 from ..styles import STYLES
 from ..util import esc, josa
-from .greet import CLOSE_TTL, _admin_name, _save, save_buttons
+from .greet import CLOSE_TTL, _admin_name, _save, pick_route, save_buttons
 
 PARTS = {"t": "📄 문구", "b": "🔗 URL 버튼"}
 
@@ -50,7 +50,7 @@ async def s_fw(c: PanelCtx) -> Screen:
     rows = [menu._preset_row(s, cid, "farewell_mode"), menu._preset_row(s, cid, "farewell_delete_after"),
             [B("📄 문구 수정" if tpl else "📄 문구 쓰기", f"m:in:{cid}:fwt")] + ([B("🗑 삭제", f"m:fwd:{cid}:t")] if tpl else []),
             [B("➕ URL 버튼 더 넣기" if btns else "🔗 URL 버튼 추가", f"m:in:{cid}:fwb")]
-            + ([B("🗑 전부 삭제", f"m:fwd:{cid}:b")] if btns else []),
+            + ([B("🗑 버튼 삭제", f"m:fwbx:{cid}")] if btns else []),
             [B("👀 미리보기 (1:1로 받기)", f"m:fwv:{cid}")],
             menu._back(cid)]
     return Screen("\n".join(lines), menu._kb(rows))
@@ -120,6 +120,7 @@ menu.register_screen("fw", s_fw)
 menu.register_screen("fwt", s_fw)
 menu.register_screen("fwb", s_fw)
 menu.register_route("fwd", Route(r_ask_delete))
+menu.register_route("fwbx", Route(pick_route("fwbx")))
 menu.register_route("fwv", Route(r_view))
 menu.register_token_action("fw_del", t_delete, fresh=True)
 menu.register_input("fwt", (

@@ -205,6 +205,34 @@ async def buttons_pile_up_like_the_announce_wizard():
 
 
 @test
+async def pick_one_button_to_delete_keeps_the_rest_and_rows():
+    """🗑 삭제 = 전부가 아니라 골라서 하나씩 (2027-01-01 오너). 줄 맨 앞 버튼을 지우면 같은 줄 다음 버튼이 그 줄 맨 앞."""
+    db, svc, bot, _ = await setup()
+    dm = dm_sender(svc, bot)
+    await press(svc, bot, 1, f"m:in:{CHAT}:wb")
+    await dm("공지 - https://t.me/a\n🔵 렛츠벳 - https://t.me/b | 🟢 벳더블유 - https://t.me/c")
+    q = await press(svc, bot, 1, f"m:w:{CHAT}")
+    assert find(q.kb, "🗑 삭제").callback_data == f"m:wbx:{CHAT}"       # 편집기 🗑 삭제 = 골라서 (뮤테이션: 옛 전부 삭제면 실패)
+    q = await press(svc, bot, 1, f"m:wbx:{CHAT}")
+    picks = [b for b in buttons(q.kb) if b.callback_data.startswith(f"m:wbx:{CHAT}:")]
+    assert [b.text for b in picks] == ["🗑 1. 공지", "🗑 2. 렛츠벳", "🗑 3. ↳ 벳더블유"], [b.text for b in picks]
+    assert find(q.kb, "🗑 전부 삭제").callback_data == f"m:wd:{CHAT}:b"
+    q = await press(svc, bot, 1, picks[1].callback_data)                  # 렛츠벳(줄 맨 앞) 하나만
+    saved = (await db.get_settings(CHAT))["greet_buttons"]
+    assert [b[1] for b in saved] == ["https://t.me/a", "https://t.me/c"], saved
+    from sodam.greet import button_rows
+    assert [len(r) for r in button_rows({"greet_buttons": saved})] == [1, 1]   # 벳더블유가 새 줄 맨 앞 (뮤테이션: 줄 고침 빼면 실패)
+    assert "지웠어요" in q.answers[0][0], q.answers
+    q = await press(svc, bot, 1, picks[0].callback_data.replace(":0:", ":1:"))   # 옛 번호+다른 지문 = 안 지움
+    assert len((await db.get_settings(CHAT))["greet_buttons"]) == 2 and "바뀌었어요" in q.answers[0][0]
+    for _ in range(2):                                                    # 남은 것 다 지우면 편집기로
+        q = await press(svc, bot, 1, f"m:wbx:{CHAT}")
+        first = next(b for b in buttons(q.kb) if b.callback_data.startswith(f"m:wbx:{CHAT}:"))
+        q = await press(svc, bot, 1, first.callback_data)
+    assert (await db.get_settings(CHAT))["greet_buttons"] == [] and "입장 인사" in q.edits[-1], q.edits[-1][:60]
+
+
+@test
 async def full_preview_goes_to_dm_and_closes():
     db, svc, bot, _ = await setup()
     await db.set_setting(CHAT, "greet_template", "{names} 님 <환영> & 반가워요")
@@ -244,6 +272,7 @@ async def delete_uses_single_use_token():
     db, svc, bot, state = await setup()
     await db.set_setting(CHAT, "greet_buttons", BTNS)
     q = await press(svc, bot, 1, f"m:w:{CHAT}")
+    q = await press(svc, bot, 1, find(q.kb, "🗑 삭제").callback_data)          # 🗑 삭제 → 골라서 지우기 화면
     q = await press(svc, bot, 1, [b for b in buttons(q.kb) if b.callback_data == f"m:wd:{CHAT}:b"][0].callback_data)
     assert "URL 버튼을 삭제할까요" in q.edits[-1]
     confirm = find(q.kb, "삭제").callback_data
