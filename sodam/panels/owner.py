@@ -16,7 +16,7 @@ import time
 from datetime import datetime
 from functools import wraps
 
-from .. import menu
+from .. import clonesubs, menu
 from ..billing import fmt_usdt
 from ..menu import OWNER, B, PanelCtx, Route, Screen
 from ..util import esc, fmt_time
@@ -97,22 +97,36 @@ _ROOMS_SQL = (
 _ROOMS_ORDER = (f"ORDER BY ({_UNTIL} <= ?), CASE WHEN {_UNTIL} > ? THEN {_UNTIL} ELSE -{_UNTIL} END, c.chat_id ")
 
 
+async def _with_clone(c: PanelCtx, r) -> dict | None:
+    """클론봇 방이면 이용 기간을 그 클론 DB 값으로 (클론봇은 제 DB 만 보니까 — 클론에서 직접 준 기간도 여기 보임)."""
+    if r is None:
+        return None
+    r = dict(r)
+    r["clone"] = None
+    sub = await clonesubs.subscription(c.svc.cfg, r["chat_id"])
+    if sub:
+        r.update(clone=sub["slug"], trial_until=sub["trial_until"], paid_until=sub["paid_until"],
+                 until=max(sub["paid_until"] or 0, sub["trial_until"] or 0))
+    return r
+
+
 async def all_rooms(c: PanelCtx, page: int) -> list:
-    return await c.svc.db._all(
+    rows = await c.svc.db._all(
         _ROOMS_SQL + _ROOMS_ORDER + "LIMIT ? OFFSET ?", (int(time.time()),) * 2 + (PAGE_SIZE, page * PAGE_SIZE))
+    return [await _with_clone(c, r) for r in rows]
 
 
 async def room(c: PanelCtx, cid: int):
-    return await c.svc.db._one(_ROOMS_SQL + "AND c.chat_id=?", (cid,))
+    return await _with_clone(c, await c.svc.db._one(_ROOMS_SQL + "AND c.chat_id=?", (cid,)))
 
 
 async def room_counts(c: PanelCtx) -> dict[str, int]:
     now = int(time.time())
     counts = dict.fromkeys(STATE_NAME, 0)
     for r in await c.svc.db._all(
-            "SELECT s.trial_until, s.paid_until FROM chats c "
+            "SELECT c.chat_id, s.trial_until, s.paid_until FROM chats c "
             "LEFT JOIN subscriptions s ON s.chat_id=c.chat_id WHERE c.chat_id<0"):
-        counts[_state(c, r, now)] += 1
+        counts[_state(c, await _with_clone(c, r), now)] += 1
     return counts
 
 
@@ -178,7 +192,8 @@ async def s_rooms(c: PanelCtx) -> Screen:
         else:
             when = STATE_NAME[st]
         paid = f"최근 결제 {_date(c, r['last_paid'])}" if r["last_paid"] else "결제 없음"
-        lines.append(f"{i}. {STATE_ICON[st]} <b>{esc(title[:30])}</b>\n    {when} · {paid}")
+        tag = f" · 🏷 @{esc(r['clone'])}" if r.get("clone") else ""
+        lines.append(f"{i}. {STATE_ICON[st]} <b>{esc(title[:30])}</b>\n    {when} · {paid}{tag}")
         btns.append([B(f"{STATE_ICON[st]} {title[:28]}", f"m:oc:{r['chat_id']}:{page}")])
     if not total:
         lines.append("\n봇이 들어간 그룹이 아직 없어요.")
@@ -200,7 +215,8 @@ async def _room_screen(c: PanelCtx, cid: int, page: int) -> Screen:
     full = "%Y-%m-%d %H:%M"
     lines = ["🌐 <b>방 상세</b>",
              f"<b>{esc(r['title'] or str(cid))}</b> (<code>{cid}</code>)",
-             f"상태: {STATE_ICON[st]} {STATE_NAME[st]}",
+             f"상태: {STATE_ICON[st]} {STATE_NAME[st]}"
+             + (f"\n🏷 클론봇 @{esc(r['clone'])} 방 — 기간은 그 클론 봇 기준" if r.get("clone") else ""),
              f"구독 만료: {_date(c, r['paid_until'], full) if r['paid_until'] else '구독한 적 없음'}",
              f"체험 만료: {_date(c, r['trial_until'], full)}"]
     if r["added_by"]:
@@ -241,11 +257,19 @@ async def s_grant_ask(c: PanelCtx) -> Screen:
 async def apply_grant(c: PanelCtx, days: int, source: str) -> int:
     """기간 부여 실행 (오너 메뉴 버튼·AI 1:1 확인 카드 공통 — 부르는 쪽이 오너·방 확인을 끝낸 뒤). → 새 만료 시각.
     남은 기간(유료·체험 중 늦은 쪽) 뒤로 이어서. SQL 한 문장이라 결제 연장과 동시에 돌아도 안 덮어씀."""
-    until = await c.svc.db.extend_paid(c.cid, days * 86400, int(time.time()))
+    now = int(time.time())
+    until = await c.svc.db.extend_paid(c.cid, days * 86400, now)
+    # 클론봇 방이면 그 클론 DB 에도 (클론봇은 제 DB 만 봄). 본체 값은 클론과 같게 맞춰 둠.
+    hit = await clonesubs.extend(c.svc.cfg, c.cid, days * 86400, now, c.uid, f"{days}일 (본체 {source})")
+    where = ""
+    if hit:
+        slug, until = hit
+        await c.svc.db._write("UPDATE subscriptions SET paid_until=?, updated_at=? WHERE chat_id=?", (until, now, c.cid))
+        where = f" · 🏷 클론 @{esc(slug)} 에도 넣음"
     title = (await room(c, c.cid))["title"] or str(c.cid)
     await c.svc.db.log_mod(c.cid, c.uid, None, "sub_grant", f"{days}일 ({source})")
     await c.svc.mod.report(c.bot, f"[기간 부여] {esc(source)}에서 결제 없이\n{esc(title)} (<code>{c.cid}</code>) "
-                                  f"+{days}일 → {_date(c, until, '%Y-%m-%d %H:%M')} 까지")
+                                  f"+{days}일 → {_date(c, until, '%Y-%m-%d %H:%M')} 까지{where}")
     return until
 
 
