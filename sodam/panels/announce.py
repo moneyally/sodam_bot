@@ -234,8 +234,8 @@ async def t_delete(c: PanelCtx, sid) -> Screen:
     return screen
 
 
-async def _wizard(c: PanelCtx, row=None, category: str = "announce") -> Screen:
-    reason = await c.svc.announcer.start_dm(c.bot, c.uid, c.cid, edit_row=row, category=category)
+async def _wizard(c: PanelCtx, row=None, category: str = "announce", head: str | None = None) -> Screen:
+    reason = await c.svc.announcer.start_dm(c.bot, c.uid, c.cid, edit_row=row, category=category, head=head)
     if reason:
         return Screen(None, toast=reason, alert=True)
     return Screen(None, toast="✏️ 아래 안내대로 보내주세요." if row is not None else "🗓️ 아래 안내대로 보내주세요.")
@@ -249,7 +249,8 @@ async def r_edit(c: PanelCtx) -> Screen:
 
 
 async def r_new(c: PanelCtx) -> Screen:
-    return await _wizard(c)
+    """m:scn:<방>[:post] — post = 채널 허브 [✍️ 새 글 올리기] (같은 마법사, 머리만 '새 글')."""
+    return await _wizard(c, head="✍️ 새 글 올리기" if c.arg(0) == "post" else None)
 
 
 # ── 알람·AI 작업 (sodam/cron.py) ──────────────────────────

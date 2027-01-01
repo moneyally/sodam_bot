@@ -471,6 +471,7 @@ class DB:
                                 "media_list": "TEXT", "last_msg_ids": "TEXT",  # 여러 장(앨범) file_id 들·지난 회차 글 id 들 (2026-10-30)
                                 "fmt": "TEXT NOT NULL DEFAULT ''",           # html = 제목·내용이 텔레그램 HTML (움직이는 이모지)
                                 "rich": "TEXT",                             # 네이티브 표(리치 메시지) JSON {blocks,is_rtl} (2026-11-20)
+                                "silent": "INTEGER NOT NULL DEFAULT 0",      # 1 = 알림 없이 조용히 올림 (2027-01-01 채널 마법사)
                                 "buttons": "TEXT"},                          # URL 버튼 JSON [[글자,url,이모지id,색], …] (greet_buttons 와 같은 꼴, 2026-11-09)
                   "messages": {"reply_to_msg_id": "INTEGER", "reply_to_user": "INTEGER"},  # 답장 관계
                   "knowledge_docs": {"updated_at": "INTEGER"}}   # 자료 고친 시각 (예전 자료는 NULL → ts)
@@ -973,7 +974,7 @@ class DB:
     # ── 예약 공지 ─────────────────────────────────────────
     SCHEDULE_FIELDS = {"kind", "at_time", "interval_min", "title", "text", "media_type", "media_id", "media_list",
                        "pin", "del_prev", "start_ts", "end_ts", "active_from", "active_to", "fmt", "buttons",
-                       "category", "variants", "rich"}   # rich: 네이티브 표(리치 메시지) JSON · variants: 멘트 풀 JSON
+                       "category", "variants", "rich", "silent", "at_ts"}   # silent: 알림 없이 · at_ts: 한 번(once) 시각 · rich: 네이티브 표(리치 메시지) JSON · variants: 멘트 풀 JSON
 
     async def add_schedule(self, chat_id: int, *, kind: str, at_time: str | None, interval_min: int | None,
                            title: str, text: str, media_type: str | None, media_id: str | None,
@@ -983,19 +984,19 @@ class DB:
                            active_from: int | None = None, active_to: int | None = None,
                            media_list: str | None = None, buttons: str | None = None,
                            category: str = "announce", variants: str | None = None,
-                           rich: str | None = None) -> int:
+                           rich: str | None = None, silent: bool = False) -> int:
         html_fmt = fmt == "html"   # HTML 은 태그 중간을 자르면 발송 실패 → 길이는 마법사가 보이는 글자로 이미 확인
         return await self._write(
             "INSERT INTO schedules(chat_id, kind, at_time, interval_min, title, text, media_type, media_id, "
             "media_list, pin, created_by, last_sent, action, skill, at_ts, deliver, fmt, del_prev, "
-            "start_ts, end_ts, active_from, active_to, buttons, category, variants, rich) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "start_ts, end_ts, active_from, active_to, buttons, category, variants, rich, silent) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             # 반복 공지는 등록 시점부터 간격을 센다 (등록하자마자 올라가지 않게)
             (chat_id, kind, at_time, interval_min, title if html_fmt else title[:100],
              text if html_fmt else text[:3500], media_type, media_id, media_list,
              int(pin), created_by, now() if kind == "interval" else None, action, skill, at_ts,
              "me" if deliver == "me" else "room", "html" if html_fmt else "", int(del_prev),
-             start_ts, end_ts, active_from, active_to, buttons, category, variants, rich))
+             start_ts, end_ts, active_from, active_to, buttons, category, variants, rich, int(silent)))
 
     async def update_schedule(self, chat_id: int, sid: int, **fields: Any) -> bool:
         fields = {k: v for k, v in fields.items() if k in self.SCHEDULE_FIELDS}

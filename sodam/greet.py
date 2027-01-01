@@ -8,6 +8,8 @@ AI는 {names} 자리표시자가 들어간 인사말만 만들고, 이름 멘션
 """
 from __future__ import annotations
 
+import hashlib
+
 import asyncio
 import html
 import logging
@@ -325,6 +327,22 @@ def add_buttons(existing: Any, raw: str, entities=None) -> tuple[list[list] | No
         return None, 0, (f"URL 버튼은 최대 {MAX_BUTTONS}개예요. (지금 {len(clean_buttons(kept))}개 + 보낸 것 {len(new)}개) "
                          "— 비우려면 <code>비우기</code>")
     return kept + new, len(new), None
+
+
+def button_key(item) -> str:
+    """버튼 하나의 짧은 지문 (골라서 지울 때 번호가 그사이 바뀌었는지 확인용 — 다른 창에서 먼저 지우면 번호가 밀림)."""
+    return hashlib.sha1(f"{item[0]}|{item[1]}".encode()).hexdigest()[:6]
+
+
+def remove_button(value: Any, idx: int) -> list | None:
+    """idx(0부터) 버튼 하나만 뺀 저장값. 줄 맨 앞 버튼을 빼면 같은 줄 다음 버튼이 그 줄 맨 앞이 된다. 없는 번호면 None."""
+    items = [list(b) for b in clean_buttons(value)]
+    if not 0 <= idx < len(items):
+        return None
+    if not items[idx][4] and idx + 1 < len(items) and items[idx + 1][4]:
+        items[idx + 1][4] = False
+    del items[idx]
+    return items
 
 
 def button_lines(value: Any) -> list[str]:

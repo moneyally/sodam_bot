@@ -386,6 +386,20 @@ async def color_or_emoji_buttons_save_without_unpack_error():
 
 
 @test
+async def farewell_pick_one_button_to_delete():
+    """퇴장 인사도 🗑 = 골라서 하나씩 (입장 인사와 같은 화면, 2027-01-01 오너)."""
+    svc, bot, ctx = await setup()
+    await svc.db.set_setting(CHAT, "farewell_buttons", [["공지", "https://t.me/a"], ["문의", "https://t.me/b"]])
+    q = await press(svc, bot, ADMIN, f"m:fw:{CHAT}")
+    assert find(q.kb, "🗑 버튼 삭제").callback_data == f"m:fwbx:{CHAT}"   # (뮤테이션: 옛 전부 삭제면 실패)
+    q = await press(svc, bot, ADMIN, f"m:fwbx:{CHAT}")
+    pick = find(q.kb, "🗑 2. 문의")
+    assert find(q.kb, "🗑 전부 삭제").callback_data == f"m:fwd:{CHAT}:b"
+    await press(svc, bot, ADMIN, pick.callback_data)
+    assert [b[1] for b in (await svc.db.get_settings(CHAT))["farewell_buttons"]] == ["https://t.me/a"]
+
+
+@test
 async def buttons_pile_up_with_rows_colors_and_icons():
     """퇴장 인사 URL 버튼도 예약공지 마법사처럼: 보낼 때마다 쌓임 · | 로 한 줄에 여러 개 · 🔵🟢🔴 색 ·
     프리미엄 이모지 아이콘(예전 퇴장 인사는 이모지를 안 읽었음) (2027-01-01 오너)."""
