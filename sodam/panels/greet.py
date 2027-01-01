@@ -137,6 +137,8 @@ async def s_buttons(c: PanelCtx) -> Screen:
 
 # ── 🗑 골라서 지우기 (입장·퇴장 인사 URL 버튼 공통, 2027-01-01 오너 '삭제 누르면 골라서') ──
 PICK_KEYS = {"wbx": ("greet_buttons", "w", "wd"), "fwbx": ("farewell_buttons", "fw", "fwd")}   # 화면 → (설정, 뒤로, 전부 삭제)
+# 버튼 주소는 글자 그대로 (tests/test_button_args 가 'm:<화면>:…' 칸 수를 코드에서 직접 셈)
+PICK_LINK = {"wbx": lambda cid, i, k: f"m:wbx:{cid}:{i}:{k}", "fwbx": lambda cid, i, k: f"m:fwbx:{cid}:{i}:{k}"}
 
 
 async def s_pick_delete(c: PanelCtx, code: str, toast: str | None = None) -> Screen:
@@ -148,7 +150,7 @@ async def s_pick_delete(c: PanelCtx, code: str, toast: str | None = None) -> Scr
         return screen
     lines = [f"🗑 <b>지울 버튼을 누르세요</b> ({len(btns)}개)", "누르면 그 버튼 하나만 바로 지워져요. ↳ = 앞 버튼과 같은 줄", ""]
     lines += button_lines(btns)
-    rows = [[B(f"🗑 {i}. {'↳ ' if b[4] else ''}{b[0][:26]}", f"m:{code}:{c.cid}:{i - 1}:{button_key(b)}")]
+    rows = [[B(f"🗑 {i}. {'↳ ' if b[4] else ''}{b[0][:26]}", PICK_LINK[code](c.cid, i - 1, button_key(b)))]
             for i, b in enumerate(btns, 1)]
     rows.append([B("🗑 전부 삭제", f"m:{all_del}:{c.cid}:b"), B("⬅️ 뒤로", f"m:{back}:{c.cid}")])
     return Screen("\n".join(lines), _kb(rows), toast=toast)
