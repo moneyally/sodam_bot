@@ -17,7 +17,7 @@ from datetime import datetime
 
 from telegram.error import TelegramError
 
-from .. import cards, cron, menu, persist
+from .. import cards, channel, cron, menu, persist
 from ..announce import (CLOSE_KB, MAX_PER_CHAT, MEDIA_LABEL, _col, describe_limits, describe_when, parse_time,
                         row_buttons, row_rich, row_variants)
 from ..menu import CID_RE, B, HubItem, PanelCtx, Route, Screen
@@ -75,25 +75,47 @@ async def _row(c: PanelCtx):
 
 
 GONE = "없는 예약공지예요. 목록을 새로 불러왔어요."
+# 채널엔 대화가 없어서 빼는 AI 작업 (대화 요약·방 통계·입퇴장·방 사본 코드). 🔎 검색 소식·✍️ 글쓰기·⏰ 알람은 그대로
+CHANNEL_SKILLS = ("search", "write")
+
+
+async def _chan(c: PanelCtx) -> bool:
+    """지금 화면이 채널 것인지 (📢 채널 허브 → 🗓️ 예약 글 도 이 화면을 씀, 2027-01-01 오너 '그룹방처럼')."""
+    return bool(c.svc.announcer) and await c.svc.announcer.is_channel(c.cid)
+
+
+async def _old_channel_sched(c: PanelCtx) -> int:
+    """📢 옛 채널 예약 글 (글 편집기 🗓️ 예약으로 만든 한 번 예약) 수 — 있으면 목록 밑에 한 줄로."""
+    row = await c.svc.db._one("SELECT COUNT(*) AS n FROM channel_sched WHERE chat_id=?", (c.cid,))
+    return row["n"] if row else 0
 
 
 # ── 화면 ──────────────────────────────────────────────────
 async def s_list(c: PanelCtx) -> Screen:
     rows = await c.svc.db.schedules(c.cid, "announce")   # 🌅 인사멘트(greet)는 자기 허브에만 — 제휴 공지와 안 섞이게
+    chan = await _chan(c)
+    where = "채널" if chan else "방"
     lines = [f"🗓️ <b>예약공지</b> ({len(rows)}/{MAX_PER_CHAT})",
-             "정해진 시각이나 간격마다 방에 공지를 올려요."]
+             f"정해진 시각이나 간격마다 {where}에 공지를 올려요."]
     if rows:
         lines.append("공지를 누르면 미리보기·수정·켜기/끄기·삭제를 할 수 있어요.\n🟢 켜짐 · ⏸ 꺼짐 · 📌 고정")
     else:
         lines.append("\n아직 등록된 공지가 없어요. <b>➕ 새 공지</b>를 누르면 제목·내용·시간을 차례로 물어봐요. "
-                     "⏰ 알람·🤖 AI 작업(대화 요약·검색 소식·통계·글쓰기)도 정한 시각에 올릴 수 있어요.")
-    if not await c.svc.paid_features(c.cid):
-        lines.append("\n⚠️ 이용 기간이 끝나서 지금은 공지가 올라가지 않아요.")
+                     + ("⏰ 알람·🤖 AI 작업(검색 소식·글쓰기)도 정한 시각에 올릴 수 있어요." if chan else
+                        "⏰ 알람·🤖 AI 작업(대화 요약·검색 소식·통계·글쓰기)도 정한 시각에 올릴 수 있어요."))
+    if not (await c.svc.announcer.can_post(c.cid) if c.svc.announcer else await c.svc.paid_features(c.cid)):
+        lines.append("\n⚠️ 이용 중인 방과 연결돼 있지 않아서 지금은 공지가 올라가지 않아요 (📢 채널 → 🔗 연결된 방)."
+                     if chan else "\n⚠️ 이용 기간이 끝나서 지금은 공지가 올라가지 않아요.")
     btns = [[B(f"{'🟢' if r['enabled'] else '⏸'} {_when(r)}{_flags(r)} · {_name(r)[:24]}", f"m:sci:{c.cid}:{r['id']}")]
             for r in rows]
     btns.append([B("➕ 새 공지", f"m:scn:{c.cid}"), B("⏰ 알람", f"m:in:{c.cid}:crremind"),
                  B("🤖 AI 작업", f"m:scs:{c.cid}")])
-    btns.append([B("⬅️ 뒤로", f"m:g:{c.cid}")])
+    if chan:   # 글 편집기에서 만든 '한 번 예약' 글 (그 목록은 📢 채널 쪽에 그대로)
+        old = await _old_channel_sched(c)
+        if old:
+            lines.append(f"\n📝 글 편집기로 만든 한 번 예약 글 {old}개는 아래 버튼에서 봐요.")
+            btns.append([B(f"📝 한 번 예약 글 ({old})", f"m:chs:{c.cid}")])
+    btns.append([B("⬅️ 뒤로", f"m:ch:{c.cid}" if chan else f"m:g:{c.cid}")])
     return Screen("\n".join(lines), menu._kb(btns))
 
 
@@ -171,7 +193,7 @@ async def r_preview(c: PanelCtx) -> Screen:
         rich = row_rich(r)
         if rich:   # 📊 표 공지 미리보기 — sendRichMessage 로 표 그대로 (URL 버튼·닫기 같이)
             await c.svc.announcer._send_rich_buttons(c.bot, c.uid, rich, row_buttons(r),
-                                                     extra=list(CLOSE_KB.inline_keyboard))
+                                                     extra=list(CLOSE_KB.inline_keyboard), target=c.cid)
         else:
             await c.svc.announcer.send_buttons(c.bot, c.uid, title=r["title"], text=r["text"], media_type=r["media_type"],
                                                media_id=r["media_id"], buttons=row_buttons(r),
@@ -232,10 +254,13 @@ async def r_new(c: PanelCtx) -> Screen:
 
 # ── 알람·AI 작업 (sodam/cron.py) ──────────────────────────
 async def s_skills(c: PanelCtx) -> Screen:
-    lines = ["🤖 <b>AI 작업</b> — 정한 시각에 소담이 방에 올려요.",
+    chan = await _chan(c)
+    skills = {k: s for k, s in cron.SKILLS.items() if not chan or k in CHANNEL_SKILLS}
+    lines = ["🤖 <b>AI 작업</b> — 정한 시각에 소담이 " + ("채널에 올려요." if chan else "방에 올려요."),
+             "채널엔 대화가 없어서 검색 소식·글쓰기만 돼요." if chan else
              "대화를 읽는 작업(요약)도 AI 에겐 다른 행동 권한이 없어서 대화 속 이상한 지시는 따르지 않아요.", ""]
-    lines += [f"{s.label}: {esc(s.need_text)}" for s in cron.SKILLS.values()]
-    rows = menu._chunks([B(s.label, f"m:in:{c.cid}:cr{k}") for k, s in cron.SKILLS.items()], 2)
+    lines += [f"{s.label}: {esc(s.need_text)}" for s in skills.values()]
+    rows = menu._chunks([B(s.label, f"m:in:{c.cid}:cr{k}") for k, s in skills.items()], 2)
     return Screen("\n".join(lines), menu._kb(rows + [[B("⬅️ 뒤로", f"m:sc:{c.cid}")]]))
 
 
@@ -245,6 +270,8 @@ async def _save(c: PanelCtx, action: str, skill: str | None, when_raw: str, text
         when = parse_time(when_raw, c.svc.cfg.tz)
     except ValueError as e:
         return False, f"⏱ {e}"
+    if action == "ai" and skill not in CHANNEL_SKILLS and await _chan(c):   # 버튼을 안 거친 입력도 막음
+        return False, "채널엔 대화가 없어서 이 AI 작업은 못 해요 (검색 소식·글쓰기만)."
     if action == "ai" and when[0] == "interval" and when[2] < 60:
         return False, "AI 작업은 1시간 이상 간격으로만 반복할 수 있어요."
     if len(await c.svc.db.schedules(c.cid)) >= MAX_PER_CHAT:
@@ -309,11 +336,15 @@ async def r_copy(c: PanelCtx) -> Screen:
     if r is None:
         return await s_item(c)
     groups = [(g, t) for g, t in await menu.admin_groups(c.svc, c.bot, c.uid) if g != c.cid]
+    if _col(r, "category", "announce") != "greet" and (r["action"] != "ai" or r["skill"] in CHANNEL_SKILLS):
+        # 📢 내가 관리하는 채널에도 (인사멘트·대화 읽는 AI 작업은 방에만)
+        groups += [(ch["chat_id"], "📢 " + (ch["title"] or str(ch["chat_id"])))
+                   for ch in await channel.mine(c.svc, c.bot, c.uid) if ch["chat_id"] != c.cid and ch["active"]]
     target = c.arg(1)
     if not target:
         rows = [[B(f"➡️ {t[:28]}", f"m:scx:{c.cid}:{r['id']}:{g}")] for g, t in groups[:15]]
-        rows += [[B(f"📤 전부 ({len(groups)}개 방)", f"m:scx:{c.cid}:{r['id']}:all")]] if len(groups) > 1 else []
-        return Screen(f"📤 <b>#{r['id']} 을 어느 방에도 만들까요?</b>" if groups else "관리 중인 다른 방이 없어요.",
+        rows += [[B(f"📤 전부 ({len(groups)}곳)", f"m:scx:{c.cid}:{r['id']}:all")]] if len(groups) > 1 else []
+        return Screen(f"📤 <b>#{r['id']} 을 어느 방·채널에도 만들까요?</b>" if groups else "관리 중인 다른 방·채널이 없어요.",
                       menu._kb(rows + [[B("⬅️ 뒤로", f"m:sci:{c.cid}:{r['id']}")]]))
     if not await persist.claim(c.svc.db, f"scx:{c.uid}:{c.cid}:{r['id']}:{target}", 15):   # 두 번 눌러 두 개씩 생기던 것 (감사 B1)
         return Screen(None, toast="방금 만들었어요 (두 번 눌림).")
@@ -336,31 +367,32 @@ async def r_copy(c: PanelCtx) -> Screen:
                                           active_from=_col(r, "active_from", None), active_to=_col(r, "active_to", None))
         await c.svc.db.log_mod(g, c.uid, None, "schedule", f"#{sid} ← {c.cid}#{r['id']} 복사")
     screen = await s_item(c)
-    screen.toast = f"📤 {len(ids)}개 방에 만들었어요"
+    screen.toast = f"📤 {len(ids)}곳에 만들었어요"
     return screen
 
 
 # ── 등록 ──────────────────────────────────────────────────
 menu.register_hub(HubItem(50, "sc", "🗓️ 예약공지"))
-menu.register_screen("sc", s_list)
-menu.register_screen("sci", s_item)
-menu.register_route("scp", Route(r_preview))
-menu.register_route("sct", Route(r_toggle))
-menu.register_route("scd", Route(r_ask_delete))
-menu.register_route("sce", Route(r_edit))
-menu.register_route("scn", Route(r_new))
+# channel=True: 📢 채널 허브의 🗓️ 예약 글도 이 화면 그대로 (권한 = 그 채널의 텔레그램 관리자·오너)
+menu.register_screen("sc", s_list, channel=True)
+menu.register_screen("sci", s_item, channel=True)
+menu.register_route("scp", Route(r_preview, channel=True))
+menu.register_route("sct", Route(r_toggle, channel=True))
+menu.register_route("scd", Route(r_ask_delete, channel=True))
+menu.register_route("sce", Route(r_edit, channel=True))
+menu.register_route("scn", Route(r_new, channel=True))
 menu.register_token_action("del_sc", t_delete, fresh=True)
-menu.register_screen("scs", s_skills)
-menu.register_route("scx", Route(r_copy))
+menu.register_screen("scs", s_skills, channel=True)
+menu.register_route("scx", Route(r_copy, channel=True))
 menu.register_token_action("cron_save", t_cron_save, fresh=True)
 menu.register_token_action("cron_save" + cards.DAY, t_cron_save, fresh=True)
 menu.register_token_action("cron_no", t_cron_no)
 WHEN_HELP = ("\n\n<b>언제</b>: <code>매일 09:00</code> · <code>반복 2시간</code> · <code>30분 뒤</code> · "
              "<code>내일 09:00</code> · <code>09-28 21:00</code>")
 menu.register_input("crremind", "⏰ <code>언제 | 알람 문구</code> 한 줄로 보내주세요. 예: <code>내일 09:00 | 회의 시작</code>"
-                    + WHEN_HELP, "sc", _input("remind", None), s_list)
-menu.register_route("crremind", Route(s_list))       # 입력 화면의 [⬅️ 메뉴로] (m:<입력종류>:<방>)
+                    + WHEN_HELP, "sc", _input("remind", None), s_list, channel=True)
+menu.register_route("crremind", Route(s_list, channel=True))   # 입력 화면의 [⬅️ 메뉴로] (m:<입력종류>:<방>)
 for _k, _s in cron.SKILLS.items():
     menu.register_input(f"cr{_k}", f"{_s.label}\n<code>언제 | {esc(_s.need_text)}</code> 한 줄로 보내주세요." + WHEN_HELP,
-                        "scs", _input("ai", _k), s_list)
-    menu.register_route(f"cr{_k}", Route(s_list))
+                        "scs", _input("ai", _k), s_list, channel=_k in CHANNEL_SKILLS)
+    menu.register_route(f"cr{_k}", Route(s_list, channel=_k in CHANNEL_SKILLS))

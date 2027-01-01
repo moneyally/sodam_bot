@@ -80,11 +80,13 @@ async def s_hub(c: PanelCtx, ch) -> Screen:
     lines.append("🗓️ 예약 글·🤖 AI 초안: " + ("✅ 쓸 수 있어요" if await channel.covered(c.svc, ch)
                                             else "이용 중인 방과 연결하면 써요 (방 1개당 채널 1개)"))
     db = c.svc.db
-    sched = (await db._one("SELECT COUNT(*) AS n FROM channel_sched WHERE chat_id=? AND enabled=1", (chid,)))["n"]
+    # 🗓️ 예약 글 = 그룹방 예약공지와 같은 화면·마법사 (m:sc, 2027-01-01 오너 '그룹방 쪽이 쉽던데 그대로')
+    sched = (await db._one("SELECT COUNT(*) AS n FROM schedules WHERE chat_id=? AND enabled=1", (chid,)))["n"] + \
+        (await db._one("SELECT COUNT(*) AS n FROM channel_sched WHERE chat_id=? AND enabled=1", (chid,)))["n"]
     reqs = (await db._one("SELECT COUNT(*) AS n FROM channel_joinreqs WHERE chat_id=?", (chid,)))["n"]
     draft = await db._one("SELECT id FROM composer_drafts WHERE user_id=? AND target=? AND state='draft' AND edit_of IS NULL "
                           "ORDER BY updated DESC LIMIT 1", (c.uid, chid))
-    rows = [[B("✍️ 새 글", f"m:chn:{chid}"), B(f"🗓️ 예약 글 ({sched})", f"m:chs:{chid}")],
+    rows = [[B("✍️ 새 글", f"m:chn:{chid}"), B(f"🗓️ 예약 글 ({sched})", f"m:sc:{chid}")],
             [B("📝 쓰던 글 이어서", composer_panel.cp(draft["id"]))] if draft else [],
             [B("📰 최근 글 (✏️ 수정)", f"m:chp:{chid}"), B("🙋 가입 신청" + (f" ({reqs})" if reqs else ""), f"m:chj:{chid}")],
             [B("📈 구독자 추이", f"m:cht:{chid}:7"), B("🔗 연결된 방", f"m:chr:{chid}")],
@@ -103,9 +105,9 @@ async def s_sched(c: PanelCtx, ch, note: str = "") -> Screen:
     chid = ch["chat_id"]
     rows = await c.svc.db._all("SELECT s.*, d.body FROM channel_sched s LEFT JOIN composer_drafts d ON d.id=s.draft_id "
                                "WHERE s.chat_id=? ORDER BY s.id DESC LIMIT ?", (chid, channel.MAX_SCHED))
-    lines = [f"🗓️ <b>예약 글</b> — {esc(ch['title'])}"]
+    lines = [f"📝 <b>한 번 예약 글</b> — {esc(ch['title'])} (글 편집기 🗓️ 예약으로 만든 것)"]
     if not rows:
-        lines.append("예약된 글이 없어요. ✍️ 새 글 → 🗓️ 예약 으로 만들어요.")
+        lines.append("글 편집기로 만든 한 번 예약 글이 없어요. 반복 공지는 🗓️ 예약공지에서 만들어요.")
     kb = []
     for r in rows:
         head = " ".join(composer.plain(r["body"] or "").split())[:24] or "(사진·영상)"
@@ -114,7 +116,7 @@ async def s_sched(c: PanelCtx, ch, note: str = "") -> Screen:
         kb.append([B(f"👀 #{r['id']}", f"m:chsv:{chid}:{r['id']}"), B(f"🗑 #{r['id']}", f"m:chsd:{chid}:{r['id']}")])
     if note:
         lines += ["", note]
-    return Screen("\n".join(lines), _kb(kb + [[B("✍️ 새 글", f"m:chn:{chid}")], _hub(chid)]))
+    return Screen("\n".join(lines), _kb(kb + [[B("🗓️ 예약공지", f"m:sc:{chid}"), B("✍️ 새 글", f"m:chn:{chid}")], _hub(chid)]))
 
 
 async def s_sched_view(c: PanelCtx, ch) -> Screen:

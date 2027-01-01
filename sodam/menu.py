@@ -115,6 +115,7 @@ class Route:
     need: int = ADMIN
     scoped: bool = True    # 두 번째 칸이 방 ID
     fresh: bool = False    # 권한을 캐시 말고 지금 상태로 확인
+    channel: bool = False  # 등록된 채널 ID 도 받음 (🗓️ 예약공지 — 채널도 그룹방과 같은 화면, 2027-01-01 오너)
 
 
 def B(text: str, data: str) -> InlineKeyboardButton:
@@ -684,6 +685,12 @@ INPUT_OPTS: dict[str, tuple[bool, int]] = {}  # kind → (미디어 허용, 권�
 # 계속 받기: 성공해도 입력을 닫지 않고 또 보내면 이어서 받음 → [✅ 다 넣었어요](m:ind) 로 끝
 # (예약공지 마법사의 버튼 쌓기처럼 — 인사·퇴장 인사 URL 버튼, 2027-01-01 오너 '1개 말고 2개 3개도')
 INPUT_KEEP: set[str] = set()
+CHANNEL_INPUTS: set[str] = set()   # 채널 ID 로도 시작할 수 있는 입력 (m:in:<채널>:<kind> — 예약공지의 ⏰ 알람·🤖 AI 작업)
+
+
+async def is_channel(svc: Services, cid: int) -> bool:
+    """소담이 등록한 채널인지 (채널 ID 는 chats 표에 안 넣음 — sodam/channel.py)."""
+    return await svc.db._one("SELECT 1 FROM channels WHERE chat_id=?", (cid,)) is not None
 
 
 async def handle_input(svc: Services, bot: Bot, msg: Message) -> bool:
@@ -754,10 +761,11 @@ async def r_input_done(c: PanelCtx) -> Screen:
 
 
 # ── 확장 등록 (sodam/panels/*.py 가 import 될 때 호출) ─────
-def register_screen(code: str, fn: Handler, need: int = ADMIN, fresh: bool = False) -> None:
-    """방 단위 화면 m:<code>:<방ID>[:인자]. 설정 변경 후 다시 그릴 화면 목록에도 들어간다."""
+def register_screen(code: str, fn: Handler, need: int = ADMIN, fresh: bool = False, channel: bool = False) -> None:
+    """방 단위 화면 m:<code>:<방ID>[:인자]. 설정 변경 후 다시 그릴 화면 목록에도 들어간다.
+    channel=True 면 등록된 채널 ID 로도 열림 (권한은 그 채널의 텔레그램 관리자·오너 — perms.is_admin 이 채널도 봄)."""
     SCREENS[code] = fn
-    ROUTES[code] = Route(fn, need, fresh=fresh)
+    ROUTES[code] = Route(fn, need, fresh=fresh, channel=channel)
 
 
 def register_route(code: str, route: Route) -> None:
@@ -781,13 +789,16 @@ def register_preset(key: str, options: list[tuple[str, str]], screen: str) -> No
 
 def register_input(kind: str, prompt: str, back: str,
                    handler: Callable[[PanelCtx, Message], Awaitable[tuple[bool, str]]],
-                   screen: Handler, *, media: bool = False, need: int = ADMIN, keep: bool = False) -> None:
+                   screen: Handler, *, media: bool = False, need: int = ADMIN, keep: bool = False,
+                   channel: bool = False) -> None:
     """글자 입력 흐름. m:in:<방ID>:<kind> 로 시작. handler(c, msg) → (성공?, 안내문).
     media=True 면 사진·영상만 온 메시지도 handler 로 넘긴다 (인사 편집기 등).
     keep=True 면 성공해도 입력을 열어 두고 또 받음 (버튼 쌓기) — [✅ 다 넣었어요] 로 끝."""
     INPUT_PROMPTS[kind] = (prompt, back)
     INPUT_HANDLERS[kind] = (handler, screen)
     INPUT_OPTS[kind] = (media, need)
+    if channel:
+        CHANNEL_INPUTS.add(kind)
     if keep:
         INPUT_KEEP.add(kind)
         ROUTES.setdefault("ind", Route(r_input_done, need))
@@ -931,7 +942,10 @@ async def on_callback(svc: Services, bot: Bot, q: CallbackQuery, parts: list[str
         raise ValueError(f"unscoped route {code} needs a chat")
     if route.scoped:
         raw = parts[1] if len(parts) > 1 else ""
-        if not CID_RE.fullmatch(raw) or not await svc.db.has_chat(int(raw)):
+        kind = parts[2] if len(parts) > 2 else ""
+        chan_ok = route.channel or (code in ("in", "ind") and kind in CHANNEL_INPUTS)
+        if not CID_RE.fullmatch(raw) or not (await svc.db.has_chat(int(raw))
+                                              or (chan_ok and await is_channel(svc, int(raw)))):
             await q.answer("없는 그룹이에요. 메뉴를 다시 열어주세요.", show_alert=True)
             return
         cid, args = int(raw), parts[2:]
