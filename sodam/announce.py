@@ -32,7 +32,7 @@ from .settings import parse_hhmm, register_setting
 # 남아 다음 틱에 → 위상이 자동으로 벌어진다(de-phase). (2026-11-03 뉴월드: 18개가 150분마다 우르르)
 register_setting("announce_gap_sec", 120, "예약공지 한 방 최소 간격(초)", range_=(0, 1800),
                  render_fn=lambda v: "제한 없음" if not v else (f"{int(v) // 60}분" if int(v) % 60 == 0 else f"{int(v)}초"))
-from .util import banner_spacer, esc, html_plain, rich_html, rich_input, rich_of
+from .util import banner_spacer, channel_html, esc, html_plain, rich_html, rich_input, rich_of
 
 if TYPE_CHECKING:
     from .services import Services
@@ -563,6 +563,11 @@ CREATE TABLE IF NOT EXISTS announce_drafts (
 """, migrate={"announce_drafts": "drop"})
 
 
+_CHANNEL_CACHE: dict[int, tuple[bool, float]] = {}   # 채널 ID → (등록된 채널?, 캐시 끝 시각)
+CHANNEL_EMOJI_NOTE = ("📢 <b>채널엔 움직이는 이모지가 보통 이모지로 나가요</b> (텔레그램 규칙 — 봇은 1:1·그룹방에서만 움직이는 "
+                      "이모지를 쓸 수 있어요). 버튼 앞 이모지도 빠지고 색은 그대로예요. 미리보기도 채널에 나갈 모양 그대로 보여 드려요.")
+
+
 class Announcer:
     def __init__(self, svc: Services):
         self.svc = svc
@@ -596,6 +601,34 @@ class Announcer:
         if isinstance(self.drafts, persist.MirrorDict):
             self.drafts.save(key)
 
+    # ── 채널 (그룹방과 같은 예약공지, 2027-01-01 오너) ─────────
+    async def is_channel(self, chat_id: int | None) -> bool:
+        """소담이 등록한 채널인지 (채널 ID 는 chats 표에 없음). 발송·미리보기 때마다 물으니 1분 캐시."""
+        if not chat_id or chat_id > 0:
+            return False
+        now = time.time()
+        hit = _CHANNEL_CACHE.get(chat_id)
+        if hit and hit[1] > now:
+            return hit[0]
+        try:
+            row = await self.svc.db._one("SELECT 1 FROM channels WHERE chat_id=?", (chat_id,))
+        except Exception as e:   # channels 표가 없는 DB (채널 모듈을 안 읽은 시험 등) = 채널 아님
+            log.debug("announce channel check failed: %s", e)
+            return False
+        _CHANNEL_CACHE[chat_id] = (row is not None, now + 60)
+        return row is not None
+
+    async def can_post(self, chat_id: int) -> bool:
+        """이용 기간: 그룹방은 paid_features, 채널은 연결된 방이 이용 중일 때 (channel.covered 와 같은 기준).
+        채널 ID 로 paid_features 를 물으면 안 됨 — billing.status 가 처음 보는 ID 에 3일 체험을 새로 만들어 버림."""
+        if not await self.is_channel(chat_id):
+            return await self.svc.paid_features(chat_id)
+        billing = self.svc.billing
+        if not (billing and billing.enabled):
+            return True
+        row = await self.svc.db._one("SELECT room_id FROM channels WHERE chat_id=?", (chat_id,))
+        return bool(row and row["room_id"]) and await self.svc.paid_features(row["room_id"])
+
     # ── 발송 ──────────────────────────────────────────────
     async def _rules(self, chat_id: int) -> str:
         return (await self.svc.db.get_settings(chat_id))["rules"]
@@ -604,8 +637,11 @@ class Announcer:
                    media_id: str | None, reply_markup=None, rules_chat: int | None = None, fmt: str = "") -> Message:
         """chat_id 로 보낸다. {규칙} 은 rules_chat(기본 chat_id) 방의 규칙 (1:1 미리보기용).
         서식(fmt=html)이 거절되면(움직이는 이모지를 못 쓰는 봇 등) 글자만으로 한 번 더 — 공지가 안 올라가는 것보단 낫다."""
-        rules = await self._rules(rules_chat if rules_chat is not None else chat_id)
+        target = rules_chat if rules_chat is not None else chat_id
+        rules = await self._rules(target)
         html = render(title, text, has_media=bool(media_id), rules=rules, tz=self.svc.cfg.tz, fmt=fmt)
+        if fmt == "html" and await self.is_channel(target):   # 채널엔 움직이는 이모지가 안 나감 → 미리보기도 같은 모양
+            html = channel_html(html)
         try:
             return await self._send_html(bot, chat_id, html, media_type, media_id, reply_markup)
         except mediastore.MediaLost:
@@ -629,8 +665,11 @@ class Announcer:
                          rules_chat: int | None = None, fmt: str = "") -> list[Message]:
         """여러 장(사진·영상)을 앨범(미디어 그룹)으로. 설명은 첫 장에만 (텔레그램 규칙). 서식 거절이면 글자만으로 다시.
         앨범은 send() 의 '안 먹으면 다시 올리기'를 못 타므로 미리 alias 로 바꿔 끼우고, 그래도 안 먹으면 보관 원본으로."""
-        rules = await self._rules(rules_chat if rules_chat is not None else chat_id)
+        target = rules_chat if rules_chat is not None else chat_id
+        rules = await self._rules(target)
         html = render(title, text, has_media=True, rules=rules, tz=self.svc.cfg.tz, fmt=fmt)
+        if fmt == "html" and await self.is_channel(target):   # 채널: 움직이는 이모지 → 보통 이모지 (send 와 같게)
+            html = channel_html(html)
         try:
             return await self._send_album_html(bot, chat_id, items, html)
         except mediastore.MediaLost:
@@ -680,7 +719,8 @@ class Announcer:
         """URL 버튼을 달아 공지를 보낸다. 봇 주인이 프리미엄이 아니라 프리미엄 이모지를 텔레그램이 거절하면
         이모지를 빼고 한 번 다시 보낸다 (greet 와 같은 폴백 — 공지가 안 올라가는 것보단 낫다)."""
         from . import greet   # 늦게 import (순환 방지)
-        icons = not greet._icons_off[0]
+        # 채널은 버튼 앞 이모지도 조용히 뺌 (색은 남음, 2027-01-01 실측) → 미리보기도 이모지 없이
+        icons = not greet._icons_off[0] and not await self.is_channel(rules_chat if rules_chat is not None else chat_id)
         while True:
             markup = button_markup(buttons, icons=icons, extra=extra)
             try:
@@ -694,11 +734,13 @@ class Announcer:
                     continue
                 raise
 
-    async def _send_rich_buttons(self, bot: Bot, chat_id: int, rich: dict, buttons: list, extra: list | None = None):
+    async def _send_rich_buttons(self, bot: Bot, chat_id: int, rich: dict, buttons: list, extra: list | None = None,
+                                 target: int | None = None):
         """📊 표(리치 메시지) + URL 버튼(+ extra 줄, 미리보기 저장/취소 등). 프리미엄 이모지를 텔레그램이 거절하면
-        이모지 빼고 한 번 다시 (send_buttons 와 같은 폴백 — 공지가 안 올라가는 것보단 낫다)."""
+        이모지 빼고 한 번 다시 (send_buttons 와 같은 폴백 — 공지가 안 올라가는 것보단 낫다).
+        target = 실제로 올릴 곳 (미리보기면 그 방·채널) — 채널이면 버튼 앞 이모지 없이."""
         from . import greet   # 늦게 import (순환 방지)
-        icons = not greet._icons_off[0]
+        icons = not greet._icons_off[0] and not await self.is_channel(target if target is not None else chat_id)
         while True:
             markup = button_markup(buttons, icons=icons, extra=extra)
             try:
@@ -837,7 +879,7 @@ class Announcer:
             elif row["enabled"] and row["kind"] != "once" and _col(row, "end_ts", None) \
                     and now_ts > row["end_ts"]:                                          # 종료일 지남 → 깔끔하게 끔
                 await self.svc.db._write("UPDATE schedules SET enabled=0 WHERE id=?", (row["id"],))
-            elif is_due(row, now_ts, self.svc.cfg.tz) and await self.svc.paid_features(row["chat_id"]):
+            elif is_due(row, now_ts, self.svc.cfg.tz) and await self.can_post(row["chat_id"]):
                 cid = row["chat_id"]
                 # 📢 몰림 방지: 방에 올리는 '반복(시작시각 없는 interval)' 공지만 한 틱에 방당 1개 + 최소 간격.
                 # (시각 지정 공지·once·1:1 전달은 제때 가야 하므로 제외)
@@ -896,6 +938,10 @@ class Announcer:
         막지는 않음 — 발송 땐 글자로 폴백되니, 경고만 하고 다음 단계로 진행. 경고는 지우지 않고 남긴다."""
         if draft.fmt != "html":
             return
+        if await self.is_channel(draft.chat_id):   # 채널: 봇의 움직이는 이모지는 전부 보통 이모지로 나감 (텔레그램 규칙)
+            if "<tg-emoji" in (draft.title or "") + (draft.text or ""):
+                await bot.send_message(draft.ui_chat_id, CHANNEL_EMOJI_NOTE, parse_mode="HTML")
+            return
         try:
             bad = await unsendable_emojis(bot, draft.user_id, draft.text)
         except TelegramError:
@@ -924,12 +970,18 @@ class Announcer:
             what = "인사멘트" if category == "greet" else "예약공지"
             return f"{what}는 방당 {MAX_PER_CHAT}개까지예요. 안 쓰는 걸 지워주세요."
         from .subscription import chat_title  # 순환 import 방지
+        chan = await self.is_channel(chat_id)
+        if chan:   # 채널 ID 는 chats 표에 없어서 제목은 channels 표에서
+            row = await self.svc.db._one("SELECT title FROM channels WHERE chat_id=?", (chat_id,))
+            where = (row and row["title"]) or str(chat_id)
+        else:
+            where = await chat_title(self.svc, chat_id)
         await self._begin(bot, Draft(chat_id, user_id, ui_chat_id=user_id, category=category), edit_row,
-                          where=await chat_title(self.svc, chat_id))
+                          where=where, place="📢 올릴 채널" if chan else "💬 올릴 방")
         return None
 
     async def _begin(self, bot: Bot, draft: Draft, edit_row=None, *, trigger_msg_id: int | None = None,
-                     where: str | None = None) -> None:
+                     where: str | None = None, place: str = "💬 올릴 방") -> None:
         if edit_row is not None:
             draft.edit_id = edit_row["id"]
             draft.category = _col(edit_row, "category", "announce")
@@ -952,7 +1004,7 @@ class Announcer:
         if old and old.cleanup:  # 같은 곳에서 하던 마법사는 버리고 새로 시작
             await self._cleanup(bot, old)
         self.drafts[draft.key] = draft
-        room = f"\n💬 올릴 방: <b>{esc(where)}</b>" if where else ""
+        room = f"\n{place}: <b>{esc(where)}</b>" if where else ""
         if draft.category == "greet":   # 🌅 인사멘트 — 제목 없이 멘트 쌓기부터
             draft.step = "body"
             head = f"✏️ 🌅 인사멘트 #{draft.edit_id} 수정" if draft.edit_id else "🌅 인사멘트 만들기"
@@ -1241,7 +1293,8 @@ class Announcer:
         rich_note = " · 📊 표" if draft.rich else ""
         greet_note = (f" · 🌅 멘트 {len(draft.variants)}개 돌아가며"
                       if draft.category == "greet" and draft.variants else "")
-        await self._say(bot, draft, "👀 <b>미리보기</b> — "
+        chan = await self.is_channel(draft.chat_id)
+        await self._say(bot, draft, "👀 <b>미리보기</b> — " + ("📢 채널에 나갈 모양 그대로 · " if chan else "") +
                                     f"{describe_when(draft.kind, draft.at_time, draft.interval_min)}"
                                     f"{' · 📌 고정' if draft.pin else ''}{keep}"
                                     f"{' · ' + lim if lim else ''}{rich_note}{btn_note}{greet_note}")
@@ -1252,7 +1305,7 @@ class Announcer:
         try:
             if draft.rich:   # 📊 표 미리보기 — sendRichMessage 로 표 그대로 (URL 버튼·저장/취소 같이)
                 res = await self._send_rich_buttons(bot, draft.ui_chat_id, json.loads(draft.rich),
-                                                    draft.buttons, extra=save_cancel)
+                                                    draft.buttons, extra=save_cancel, target=draft.chat_id)
                 mid = _msg_id(res)
                 if mid:
                     draft.cleanup.append(mid)
@@ -1261,7 +1314,7 @@ class Announcer:
                                               text=draft.text, rules_chat=draft.chat_id, fmt=draft.fmt)
                 for m in album:
                     draft.cleanup.append(m.message_id)
-                kb = button_markup(draft.buttons, icons=not greet._icons_off[0], extra=save_cancel)
+                kb = button_markup(draft.buttons, icons=not greet._icons_off[0] and not chan, extra=save_cancel)
                 note = " (버튼은 올릴 땐 글 아래로 따로 올라가요)" if draft.buttons else ""
                 sent = await self._say(bot, draft, f"👆 위가 미리보기예요 (사진 {len(draft.media)}장).{note} 저장할까요?", kb)
                 if sent is not None:

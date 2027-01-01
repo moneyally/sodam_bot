@@ -179,6 +179,13 @@ def strip_custom_emoji(s: str) -> str:
     return _CUSTOM_EMOJI_FULL.sub(r"\1", s or "")
 
 
+def channel_html(s: str) -> str:
+    """채널에 올릴 모양: 움직이는(커스텀) 이모지를 보통 이모지로, 네모(🔤 등) 글자 이모지는 통째로 뺌.
+    텔레그램은 봇의 커스텀 이모지를 1:1·그룹방에서만 살리고 채널에선 거절 없이 조용히 뺌
+    (Bot API 9.4 · 2027-01-01 소담 봇 공지채널 실측) → 미리보기도 이 모양이어야 '미리보기랑 다름'이 없음."""
+    return strip_custom_emoji(_TOFU_EMOJI.sub("", s or ""))
+
+
 def banner_spacer(html: str, min_tiles: int = 4) -> str:
     """커스텀 이모지 조각이 min_tiles 개 이상인 '배너' HTML 이면 전체폭 스페이서 한 줄을 끝에 붙인다.
     조각이 적은 보통 글(이모지 한두 개)은 그대로. 이미 붙어 있으면 그대로."""
