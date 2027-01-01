@@ -455,6 +455,9 @@ class Draft:
     expires: float = field(default_factory=lambda: time.time() + WIZARD_TTL)
     cleanup: list[int] = field(default_factory=list)
     ui_chat_id: int | None = None  # 대화가 오가는 곳 (없으면 chat_id = 방 안에서 만드는 중)
+    at_ts: int | None = None      # 한 번(once) 올릴 시각 ('내일 09:00' · '30분 뒤')
+    post_now: bool = False        # 📤 지금 바로 올리기 (저장하자마자 한 번)
+    silent: bool = False          # 🔕 알림 없이 조용히
 
     def __post_init__(self):
         if self.ui_chat_id is None:
@@ -518,7 +521,7 @@ def _msg_id(res) -> int | None:
     return getattr(res, "message_id", None)
 
 
-async def send_rich_message(bot: Bot, chat_id: int, rich: dict, *, reply_markup=None):
+async def send_rich_message(bot: Bot, chat_id: int, rich: dict, *, reply_markup=None, silent: bool = False):
     """네이티브 리치 메시지(표 등, Bot API 10.1 sendRichMessage) 전송. PTB 22.8 미지원 → raw _post.
     받을 때 챙긴 output blocks 를 그대로 input blocks 로 다시 보냄 (자동답글과 같은 방식, 왕복 실측 ok).
     표 보내기는 PTB 래퍼가 없어 raw _post — 다른 기능도 표 보내려면 이 패턴 (util.rich_of 로 받아 이걸로 보냄)."""
@@ -528,6 +531,8 @@ async def send_rich_message(bot: Bot, chat_id: int, rich: dict, *, reply_markup=
     data = {"chat_id": chat_id, "rich_message": rich_input(rich)}   # 받은 모양 → 보낼 모양 (사진 칸 등)
     if reply_markup is not None:
         data["reply_markup"] = json.loads(reply_markup.to_json())
+    if silent:
+        data["disable_notification"] = True
     return await bot._post("sendRichMessage", data)
 
 
@@ -634,7 +639,8 @@ class Announcer:
         return (await self.svc.db.get_settings(chat_id))["rules"]
 
     async def send(self, bot: Bot, chat_id: int, *, title: str, text: str, media_type: str | None,
-                   media_id: str | None, reply_markup=None, rules_chat: int | None = None, fmt: str = "") -> Message:
+                   media_id: str | None, reply_markup=None, rules_chat: int | None = None, fmt: str = "",
+                   silent: bool = False) -> Message:
         """chat_id 로 보낸다. {규칙} 은 rules_chat(기본 chat_id) 방의 규칙 (1:1 미리보기용).
         서식(fmt=html)이 거절되면(움직이는 이모지를 못 쓰는 봇 등) 글자만으로 한 번 더 — 공지가 안 올라가는 것보단 낫다."""
         target = rules_chat if rules_chat is not None else chat_id
@@ -643,7 +649,7 @@ class Announcer:
         if fmt == "html" and await self.is_channel(target):   # 채널엔 움직이는 이모지가 안 나감 → 미리보기도 같은 모양
             html = channel_html(html)
         try:
-            return await self._send_html(bot, chat_id, html, media_type, media_id, reply_markup)
+            return await self._send_html(bot, chat_id, html, media_type, media_id, reply_markup, silent)
         except mediastore.MediaLost:
             raise
         except BadRequest as e:
@@ -651,18 +657,20 @@ class Announcer:
                 raise
             log.warning("announce rich send refused, plain retry: %s", e)
             plain = render(html_plain(title), html_plain(text), has_media=bool(media_id), rules=rules, tz=self.svc.cfg.tz)
-            return await self._send_html(bot, chat_id, plain, media_type, media_id, reply_markup)
+            return await self._send_html(bot, chat_id, plain, media_type, media_id, reply_markup, silent)
 
     async def _send_html(self, bot: Bot, chat_id: int, html: str, media_type: str | None, media_id: str | None,
-                         reply_markup) -> Message:
-        """미디어는 mediastore 로 (봇이 바뀌어 file_id 가 안 먹으면 보관 원본으로 다시 올림)."""
+                         reply_markup, silent: bool = False) -> Message:
+        """미디어는 mediastore 로 (봇이 바뀌어 file_id 가 안 먹으면 보관 원본으로 다시 올림). silent = 알림 없이."""
         kw = {"parse_mode": "HTML", "reply_markup": reply_markup}
+        if silent:
+            kw["disable_notification"] = True
         if media_type in mediastore.KINDS and media_id:
             return await mediastore.send(bot, self.svc.db, media_type, chat_id, media_id, caption=html, **kw)
         return await bot.send_message(chat_id, html, **kw)
 
     async def send_album(self, bot: Bot, chat_id: int, items: list, *, title: str, text: str,
-                         rules_chat: int | None = None, fmt: str = "") -> list[Message]:
+                         rules_chat: int | None = None, fmt: str = "", silent: bool = False) -> list[Message]:
         """여러 장(사진·영상)을 앨범(미디어 그룹)으로. 설명은 첫 장에만 (텔레그램 규칙). 서식 거절이면 글자만으로 다시.
         앨범은 send() 의 '안 먹으면 다시 올리기'를 못 타므로 미리 alias 로 바꿔 끼우고, 그래도 안 먹으면 보관 원본으로."""
         target = rules_chat if rules_chat is not None else chat_id
@@ -671,7 +679,7 @@ class Announcer:
         if fmt == "html" and await self.is_channel(target):   # 채널: 움직이는 이모지 → 보통 이모지 (send 와 같게)
             html = channel_html(html)
         try:
-            return await self._send_album_html(bot, chat_id, items, html)
+            return await self._send_album_html(bot, chat_id, items, html, silent)
         except mediastore.MediaLost:
             raise
         except BadRequest as e:
@@ -679,10 +687,12 @@ class Announcer:
                 raise
             log.warning("announce album rich send refused, plain retry: %s", e)
             plain = render(html_plain(title), html_plain(text), has_media=True, rules=rules, tz=self.svc.cfg.tz)
-            return await self._send_album_html(bot, chat_id, items, plain)
+            return await self._send_album_html(bot, chat_id, items, plain, silent)
 
-    async def _send_album_html(self, bot: Bot, chat_id: int, items: list, caption: str) -> list[Message]:
+    async def _send_album_html(self, bot: Bot, chat_id: int, items: list, caption: str,
+                               silent: bool = False) -> list[Message]:
         db = self.svc.db
+        quiet = {"disable_notification": True} if silent else {}
 
         async def build(resolver):
             out = []
@@ -695,7 +705,7 @@ class Announcer:
 
         try:
             media = await build(lambda fid: mediastore.aliased(db, bot, fid))
-            return list(await bot.send_media_group(chat_id, media))
+            return list(await bot.send_media_group(chat_id, media, **quiet))
         except BadRequest as e:
             if not mediastore.is_bad_file(e):
                 raise
@@ -706,7 +716,7 @@ class Announcer:
                 raise mediastore.MediaLost("album media id refused and no kept original")
             return InputFile(data, filename="photo.jpg")
         media = await build(from_store)
-        sent = list(await bot.send_media_group(chat_id, media))
+        sent = list(await bot.send_media_group(chat_id, media, **quiet))
         for it, m in zip(items, sent):   # 새 봇의 file_id 를 기억 (다음부터 바로)
             new = mediastore.new_file_id(m, it["t"])
             if new:
@@ -715,7 +725,7 @@ class Announcer:
 
     async def send_buttons(self, bot: Bot, chat_id: int, *, title: str, text: str, media_type: str | None,
                            media_id: str | None, buttons: list, extra: list | None = None,
-                           rules_chat: int | None = None, fmt: str = "") -> Message:
+                           rules_chat: int | None = None, fmt: str = "", silent: bool = False) -> Message:
         """URL 버튼을 달아 공지를 보낸다. 봇 주인이 프리미엄이 아니라 프리미엄 이모지를 텔레그램이 거절하면
         이모지를 빼고 한 번 다시 보낸다 (greet 와 같은 폴백 — 공지가 안 올라가는 것보단 낫다)."""
         from . import greet   # 늦게 import (순환 방지)
@@ -725,7 +735,8 @@ class Announcer:
             markup = button_markup(buttons, icons=icons, extra=extra)
             try:
                 return await self.send(bot, chat_id, title=title, text=text, media_type=media_type,
-                                       media_id=media_id, reply_markup=markup, rules_chat=rules_chat, fmt=fmt)
+                                       media_id=media_id, reply_markup=markup, rules_chat=rules_chat, fmt=fmt,
+                                       silent=silent)
             except BadRequest as e:
                 if buttons and icons and greet._ICON_REFUSED.search(str(e)):
                     log.info("announce button emoji refused (%s) — 이모지 빼고 다시", e)
@@ -735,7 +746,7 @@ class Announcer:
                 raise
 
     async def _send_rich_buttons(self, bot: Bot, chat_id: int, rich: dict, buttons: list, extra: list | None = None,
-                                 target: int | None = None):
+                                 target: int | None = None, silent: bool = False):
         """📊 표(리치 메시지) + URL 버튼(+ extra 줄, 미리보기 저장/취소 등). 프리미엄 이모지를 텔레그램이 거절하면
         이모지 빼고 한 번 다시 (send_buttons 와 같은 폴백 — 공지가 안 올라가는 것보단 낫다).
         target = 실제로 올릴 곳 (미리보기면 그 방·채널) — 채널이면 버튼 앞 이모지 없이."""
@@ -744,7 +755,7 @@ class Announcer:
         while True:
             markup = button_markup(buttons, icons=icons, extra=extra)
             try:
-                return await send_rich_message(bot, chat_id, rich, reply_markup=markup)
+                return await send_rich_message(bot, chat_id, rich, reply_markup=markup, silent=silent)
             except BadRequest as e:
                 if buttons and icons and greet._ICON_REFUSED.search(str(e)):
                     log.info("announce rich button emoji refused (%s) — 이모지 빼고 다시", e)
@@ -759,7 +770,7 @@ class Announcer:
         btns = row_buttons(row)
         msg_id = None
         try:
-            res = await self._send_rich_buttons(bot, row["chat_id"], rich, btns)
+            res = await self._send_rich_buttons(bot, row["chat_id"], rich, btns, silent=bool(_col(row, "silent", 0)))
             msg_id = _msg_id(res)
             await self.svc.db.bump(datetime.now(self.svc.cfg.tz).strftime("%Y-%m-%d"), row["chat_id"], "rep_announce")
             if row["pin"] and msg_id:
@@ -786,8 +797,12 @@ class Announcer:
             row["text"] = variants[idx]
             await self.svc.db._write("UPDATE schedules SET variant_cursor=? WHERE id=?",
                                      ((idx + 1) % len(variants), row["id"]))
-        if row["kind"] == "once":
-            await self.svc.db._write("UPDATE schedules SET enabled=0 WHERE id=?", (row["id"],))
+        if row["kind"] == "once":   # 한 번짜리는 차지한 쪽만 올림 ('지금 바로' 저장 직후와 30초 틱이 겹쳐도 한 번)
+            sid = row["id"]
+            took = await self.svc.db.atomic(
+                lambda c: c.execute("UPDATE schedules SET enabled=0 WHERE id=? AND enabled=1", (sid,)).rowcount)
+            if not took:
+                return
         if row["action"] != "post":
             from . import cron   # 늦게 import (순환 방지)
             await self.svc.db.mark_schedule_sent(row["id"], now_ts, None)   # 먼저 기록: AI 가 느려도 다음 틱에 또 안 돌게
@@ -805,23 +820,25 @@ class Announcer:
             return
         items = media_items(row)
         btns = row_buttons(row)                      # URL 버튼 (색·여러 개·프리미엄 이모지)
+        quiet = bool(_col(row, "silent", 0))        # 🔕 알림 없이 (채널 새 글 마법사)
         msg_id, msg_ids = None, None
         try:
             if len(items) >= 2:   # 여러 장 → 앨범 (텔레그램 앨범은 버튼을 못 달아 → 버튼은 뒤 메시지에)
                 try:
                     sent = await self.send_album(bot, row["chat_id"], items, title=row["title"],
-                                                 text=row["text"], fmt=row["fmt"] or "")
+                                                 text=row["text"], fmt=row["fmt"] or "", silent=quiet)
                 except mediastore.MediaLost:
                     # 봇이 바뀌어 미디어가 안 먹고 원본도 없음 → 글만이라도 (버튼은 글에 붙임)
                     sent = [await self.send_buttons(bot, row["chat_id"], title=row["title"], text=row["text"],
-                                                    media_type=None, media_id=None, buttons=btns, fmt=row["fmt"] or "")]
+                                                    media_type=None, media_id=None, buttons=btns, fmt=row["fmt"] or "",
+                                                    silent=quiet)]
                     await self._media_lost(bot, row)
                     btns = []   # 글에 이미 붙였으니 뒤 메시지는 생략
                 ids = [m.message_id for m in sent]
                 if btns:   # 앨범 뒤에 버튼만 한 줄 (앨범엔 인라인 버튼을 못 달아서)
                     try:
                         b = await self.send_buttons(bot, row["chat_id"], title="", text=BTN_FOLLOW_TEXT,
-                                                    media_type=None, media_id=None, buttons=btns)
+                                                    media_type=None, media_id=None, buttons=btns, silent=quiet)
                         ids.append(b.message_id)
                     except TelegramError as e:
                         log.warning("announce album buttons failed: %s", e)
@@ -831,11 +848,12 @@ class Announcer:
                 try:
                     sent = await self.send_buttons(bot, row["chat_id"], title=row["title"], text=row["text"],
                                                    media_type=row["media_type"], media_id=row["media_id"],
-                                                   buttons=btns, fmt=row["fmt"] or "")
+                                                   buttons=btns, fmt=row["fmt"] or "", silent=quiet)
                 except mediastore.MediaLost:
                     # 봇이 바뀌어 미디어가 안 먹고 원본도 없음 → 공지는 글만이라도 올리고 만든 관리자에게 하루 한 번 알림
                     sent = await self.send_buttons(bot, row["chat_id"], title=row["title"], text=row["text"],
-                                                   media_type=None, media_id=None, buttons=btns, fmt=row["fmt"] or "")
+                                                   media_type=None, media_id=None, buttons=btns, fmt=row["fmt"] or "",
+                                                   silent=quiet)
                     await self._media_lost(bot, row)
                 msg_id = sent.message_id
             await self.svc.db.bump(datetime.now(self.svc.cfg.tz).strftime("%Y-%m-%d"), row["chat_id"], "rep_announce")
@@ -963,7 +981,7 @@ class Announcer:
         await self._begin(bot, Draft(chat_id, msg.from_user.id), edit_row, trigger_msg_id=msg.message_id)
 
     async def start_dm(self, bot: Bot, user_id: int, chat_id: int, edit_row=None,
-                       category: str = "announce") -> str | None:
+                       category: str = "announce", head: str | None = None) -> str | None:
         """1:1 버튼 메뉴에서 시작: 대화는 관리자 1:1, 공지는 chat_id 방에. 못 하면 이유(문자열).
         category='greet' 면 🌅 인사멘트 마법사 (제목 없이 멘트 여러 개 쌓기 → 시각)."""
         if edit_row is None and await self.svc.db.count_schedules(chat_id) >= MAX_PER_CHAT:
@@ -977,11 +995,11 @@ class Announcer:
         else:
             where = await chat_title(self.svc, chat_id)
         await self._begin(bot, Draft(chat_id, user_id, ui_chat_id=user_id, category=category), edit_row,
-                          where=where, place="📢 올릴 채널" if chan else "💬 올릴 방")
+                          where=where, place="📢 올릴 채널" if chan else "💬 올릴 방", head=head)
         return None
 
     async def _begin(self, bot: Bot, draft: Draft, edit_row=None, *, trigger_msg_id: int | None = None,
-                     where: str | None = None, place: str = "💬 올릴 방") -> None:
+                     where: str | None = None, place: str = "💬 올릴 방", head: str | None = None) -> None:
         if edit_row is not None:
             draft.edit_id = edit_row["id"]
             draft.category = _col(edit_row, "category", "announce")
@@ -996,6 +1014,8 @@ class Announcer:
             draft.fmt = edit_row["fmt"] or ""
             draft.rich = _col(edit_row, "rich", None)   # 📊 표 공지 수정: 표 그대로 불러옴 ('그대로' 로 유지)
             draft.buttons = row_buttons(edit_row)
+            draft.at_ts = _col(edit_row, "at_ts", None)
+            draft.silent = bool(_col(edit_row, "silent", 0))
         if trigger_msg_id is not None:
             draft.cleanup.append(trigger_msg_id)
         if draft.in_dm:  # 1:1 에선 입력 흐름을 하나만 (메뉴 글자 입력과 서로 취소)
@@ -1011,7 +1031,7 @@ class Announcer:
             await self._ask_greet_body(bot, draft, f"{head} (언제든 <code>취소</code>){room}")
             self._saved(draft.key)
             return
-        head = f"✏️ 예약공지 #{draft.edit_id} 수정" if draft.edit_id else "🗓️ 예약공지 만들기"
+        head = f"✏️ 예약공지 #{draft.edit_id} 수정" if draft.edit_id else (head or "🗓️ 예약공지 만들기")
         now_title = draft.title if draft.fmt == "html" else esc(draft.title)
         keep = f"\n(지금: {now_title or '없음'} · 그대로 두려면 <code>그대로</code>)" if draft.edit_id else ""
         await self._say(bot, draft, f"{head} (언제든 <code>취소</code>){room}\n\n"
@@ -1227,20 +1247,34 @@ class Announcer:
         # step == "when"
         if not (editing and text in KEEP):
             try:
-                draft.kind, draft.at_time, draft.interval_min = parse_when(text)
+                if draft.category == "greet":   # 🌅 인사멘트는 반복만
+                    draft.kind, draft.at_time, draft.interval_min = parse_when(text)
+                else:                           # 반복 + 한 번('내일 09:00' · '30분 뒤', 2027-01-01 채널 새 글)
+                    draft.kind, draft.at_time, draft.interval_min, draft.at_ts = parse_time(text, self.svc.cfg.tz)
+                    draft.post_now = False
             except ValueError as e:
                 await self._say(bot, draft, f"❌ {e}")
                 return True
         if draft.category == "greet":   # 🌅 인사멘트는 고정·유효기간·버튼 단계 생략 → 바로 미리보기
             await self._ask_confirm(bot, draft)
             return True
-        draft.step = "pin"
-        kb = InlineKeyboardMarkup([[
-            InlineKeyboardButton("📌 고정해서 올리기", callback_data=f"an:{draft.token}:pin1"),
-            InlineKeyboardButton("고정 안 함", callback_data=f"an:{draft.token}:pin0"),
-        ]])
-        await self._say(bot, draft, "<b>5/7 고정</b>할까요? (고정하면 지난 회차 공지는 지우고 새로 고정해요)", kb)
+        await self._ask_pin(bot, draft)
         return True
+
+    def _pin_kb(self, draft: Draft) -> InlineKeyboardMarkup:
+        return InlineKeyboardMarkup([
+            [InlineKeyboardButton("📌 고정해서 올리기", callback_data=f"an:{draft.token}:pin1"),
+             InlineKeyboardButton("고정 안 함", callback_data=f"an:{draft.token}:pin0")],
+            [InlineKeyboardButton("🔕 조용히 보내기: 켜짐" if draft.silent else "🔔 알림 보내기 (누르면 조용히)",
+                                  callback_data=f"an:{draft.token}:sil")]])
+
+    async def _ask_pin(self, bot: Bot, draft: Draft) -> None:
+        """5/7 고정 + 🔕 조용히(알림 없이) — 조용히는 눌러서 켜고 끄고, 고정 버튼을 누르면 다음으로."""
+        draft.step = "pin"
+        once = draft.kind == "once"
+        await self._say(bot, draft, "<b>5/7 고정</b>할까요?"
+                        + ("" if once else " (고정하면 지난 회차 공지는 지우고 새로 고정해요)")
+                        + "\n🔔/🔕 아래 버튼으로 <b>알림 없이 조용히</b> 올릴 수도 있어요.", self._pin_kb(draft))
 
     async def _ask_keep(self, bot: Bot, draft: Draft) -> None:
         """6/7 반복 공지: 새 회차 올릴 때 지난 회차 글을 지울지(기본) 그대로 쌓을지."""
@@ -1294,12 +1328,15 @@ class Announcer:
         greet_note = (f" · 🌅 멘트 {len(draft.variants)}개 돌아가며"
                       if draft.category == "greet" and draft.variants else "")
         chan = await self.is_channel(draft.chat_id)
+        if draft.kind == "once":   # 한 번짜리엔 '지난 회차 쌓기' 가 없음
+            keep = ""
+        when = "📤 지금 바로" if draft.post_now else describe_when(draft.kind, draft.at_time, draft.interval_min)
         await self._say(bot, draft, "👀 <b>미리보기</b> — " + ("📢 채널에 나갈 모양 그대로 · " if chan else "") +
-                                    f"{describe_when(draft.kind, draft.at_time, draft.interval_min)}"
+                                    f"{when}{' · 🔕 조용히' if draft.silent else ''}"
                                     f"{' · 📌 고정' if draft.pin else ''}{keep}"
                                     f"{' · ' + lim if lim else ''}{rich_note}{btn_note}{greet_note}")
         save_cancel = [[
-            InlineKeyboardButton("✅ 저장", callback_data=f"an:{draft.token}:save"),
+            InlineKeyboardButton("📤 지금 올리기" if draft.post_now else "✅ 저장", callback_data=f"an:{draft.token}:save"),
             InlineKeyboardButton("❌ 취소", callback_data=f"an:{draft.token}:cancel"),
         ]]
         try:
@@ -1381,12 +1418,15 @@ class Announcer:
             return
         now = (f"\n(지금: {describe_when(draft.kind, draft.at_time, draft.interval_min)} · "
                f"<code>그대로</code>)") if draft.edit_id is not None else ""
-        await self._say(bot, draft, "<b>4/7 언제</b> 올릴까요? (한 줄에 하나만)\n"
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton("📤 지금 바로 올리기", callback_data=f"an:{draft.token}:now")]])
+        await self._say(bot, draft, "<b>4/7 언제</b> 올릴까요? (한 줄에 하나만, 또는 아래 <b>📤 지금 바로</b>)\n"
+                                    "• <b>한 번만</b>: <code>내일 09:00</code> · <code>30분 뒤</code> · <code>오늘 21:00</code> · "
+                                    "<code>01-05 10:00</code>\n"
                                     "• 매일 정해진 시각: <code>매일 09:00</code>\n"
                                     "• 요일: <code>매주 월 10:00</code> · <code>평일 09:00</code>\n"
                                     "• <b>매월 정해진 날</b>: <code>매월 15일 09:00</code> (없는 날은 말일)\n"
                                     "• 일정 간격: <code>반복 120</code>(분) · <code>반복 3시간</code>\n"
-                                    "• 그 시각 맞춰 반복: <code>00:15 반복 4시간</code> (0시15분·4시15분·…)" + now)
+                                    "• 그 시각 맞춰 반복: <code>00:15 반복 4시간</code> (0시15분·4시15분·…)" + now, kb)
 
     async def on_callback(self, bot: Bot, query: CallbackQuery, parts: list[str]) -> None:
         token = (parts + [""])[0]
@@ -1424,10 +1464,31 @@ class Announcer:
             draft.media_prompt_id = None   # 담기 끝 → 다음에 또 쓰지 않게
             await self._ask_when(bot, draft)
             return
+        if action == "sil" and draft.step == "pin":   # 🔕 조용히 켜기/끄기 — 같은 안내의 버튼만 바꿈
+            draft.silent = not draft.silent
+            await query.answer("🔕 알림 없이 올려요" if draft.silent else "🔔 알림과 함께 올려요")
+            try:
+                await query.message.edit_reply_markup(reply_markup=self._pin_kb(draft))
+            except (TelegramError, AttributeError):
+                pass
+            return
         if action in ("pin1", "pin0") and draft.step == "pin":
             draft.pin = action == "pin1"
             await query.answer()
-            await self._ask_keep(bot, draft)   # 예약공지 마법사는 반복만 (once 는 parse_when 거부) → 늘 '쌓기' 물음
+            if draft.kind == "once":   # 한 번만 올리는 글은 '지난 회차'·'기간' 이 없음 → 바로 버튼
+                draft.del_prev = True
+                draft.start_ts = draft.end_ts = draft.active_from = draft.active_to = None
+                await self._ask_buttons(bot, draft)
+            else:
+                await self._ask_keep(bot, draft)
+            return
+        if action == "now" and draft.step == "when" and draft.category != "greet":   # 📤 지금 바로 올리기
+            now_ts = int(time.time())
+            draft.kind, draft.at_time, draft.interval_min = "once", \
+                datetime.fromtimestamp(now_ts, self.svc.cfg.tz).strftime("%m-%d %H:%M"), None
+            draft.at_ts, draft.post_now = now_ts, True
+            await query.answer()
+            await self._ask_pin(bot, draft)
             return
         if action in ("keep1", "keep0") and draft.step == "keep":
             draft.del_prev = action == "keep1"
@@ -1468,7 +1529,7 @@ class Announcer:
             return
         if action == "save" and draft.step == "confirm":
             draft.step = "saving"  # 두 번 눌러도 한 번만 (await 전에 바꿔야 동시에 온 두 번째가 막힘)
-            await query.answer("저장했어요!")
+            await query.answer("올리는 중…" if draft.post_now else "저장했어요!")
             await self._save(bot, draft)
             return
         await query.answer()
@@ -1491,8 +1552,11 @@ class Announcer:
                       start_ts=draft.start_ts, end_ts=draft.end_ts,
                       active_from=draft.active_from, active_to=draft.active_to, fmt=draft.fmt,
                       buttons=json.dumps(draft.buttons, ensure_ascii=False) if draft.buttons else None,
-                      category=draft.category, rich=draft.rich,
+                      category=draft.category, rich=draft.rich, silent=int(draft.silent),
                       variants=json.dumps(draft.variants, ensure_ascii=False) if draft.variants else None)
+        once = draft.kind == "once"
+        if once:   # 한 번짜리: 그 시각(지금 바로면 지금)에 한 번
+            fields["at_ts"] = int(time.time()) if draft.post_now else draft.at_ts
         if draft.edit_id:
             if not await db.update_schedule(draft.chat_id, draft.edit_id, **fields):
                 await self._finish(bot, draft, f"예약공지 #{draft.edit_id} 는 그사이 삭제됐어요. 저장하지 않았어요.")
@@ -1502,10 +1566,16 @@ class Announcer:
             if await db.count_schedules(draft.chat_id) >= MAX_PER_CHAT:
                 await self._finish(bot, draft, f"예약공지는 방당 {MAX_PER_CHAT}개까지예요. 저장하지 않았어요.")
                 return
-            sid = await db.add_schedule(draft.chat_id, created_by=draft.user_id, **fields)
+            at_ts = fields.pop("at_ts", None)
+            sid = await db.add_schedule(draft.chat_id, created_by=draft.user_id, at_ts=at_ts, **fields)
+        if once:   # 수정해서 다시 예약하는 한 번짜리(이미 올라가 꺼진 것)도 다시 켬
+            await db._write("UPDATE schedules SET enabled=1, last_sent=NULL WHERE id=?", (sid,))
         await db.log_mod(draft.chat_id, draft.user_id, None, "schedule",
                          f"#{sid} {html_plain(draft.title) if draft.fmt == 'html' else draft.title}")
         when = describe_when(draft.kind, draft.at_time, draft.interval_min)
+        if draft.post_now:   # 📤 지금 바로: 저장한 그 글을 바로 올림 (30초 틱과 겹쳐도 publish 가 한 번만 차지)
+            await self._finish(bot, draft, await self._post_now(bot, draft, sid))
+            return
         if draft.category == "greet":
             await self._finish(bot, draft, f"✅ 🌅 인사멘트 <code>#{sid}</code> {'수정' if draft.edit_id else '저장'}: "
                                            f"{when} · 멘트 <b>{len(draft.variants)}개</b> (그 시각마다 돌려가며 하나씩)")
@@ -1513,6 +1583,21 @@ class Announcer:
         await self._finish(bot, draft, f"✅ 예약공지 <code>#{sid}</code> {'수정' if draft.edit_id else '저장'}: "
                                        f"{when}{' · 📌' if draft.pin else ''}{' · 📊 표' if draft.rich else ''} "
                                        f"{draft.title if draft.fmt == 'html' else esc(draft.title)}")
+
+    async def _post_now(self, bot: Bot, draft: Draft, sid: int) -> str:
+        """📤 지금 바로 올리기 — 이용 기간 확인 → publish → 결과 한 줄 (HTML)."""
+        name = draft.title if draft.fmt == "html" else esc(draft.title)
+        if not await self.can_post(draft.chat_id):
+            await self.svc.db._write("UPDATE schedules SET enabled=0 WHERE id=?", (sid,))
+            where = ("채널에 연결된 방의 이용 기간이 끝나서" if await self.is_channel(draft.chat_id)
+                     else "이용 기간이 끝나서")
+            return f"⚠️ {where} 못 올렸어요. 글은 <code>#{sid}</code> 로 저장해 뒀어요 (🗓️ 목록에서 다시 올릴 수 있어요)."
+        row = await self.svc.db.get_schedule(draft.chat_id, sid)
+        await self.publish(bot, row)
+        after = await self.svc.db.get_schedule(draft.chat_id, sid)
+        if after and after["last_msg_id"]:
+            return f"📤 올렸어요 <code>#{sid}</code>{' · 🔕 조용히' if draft.silent else ''} {name}"
+        return f"⚠️ 텔레그램이 글을 안 받아 줬어요 <code>#{sid}</code>. 소담 권한(글 올리기)을 확인하고 🗓️ 목록에서 다시 올려 주세요."
 
     async def _cleanup(self, bot: Bot, draft: Draft) -> None:
         if draft.cleanup:

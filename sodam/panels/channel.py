@@ -18,7 +18,7 @@ from .. import announce, cards, channel, composer, menu, tools
 from ..menu import PUBLIC, TG_ADMIN, B, PanelCtx, Route, Screen
 from ..permissions import Role
 from ..security import nonce, wrap
-from ..util import esc, fmt_time, to_int
+from ..util import esc, fmt_time, html_plain, to_int
 from . import composer as composer_panel
 
 ADD_URL = "https://t.me/{}?startchannel=true&admin=post_messages+edit_messages+delete_messages+invite_users"
@@ -97,11 +97,31 @@ async def s_hub(c: PanelCtx, ch) -> Screen:
     reqs = (await db._one("SELECT COUNT(*) AS n FROM channel_joinreqs WHERE chat_id=?", (chid,)))["n"]
     draft = await db._one("SELECT id FROM composer_drafts WHERE user_id=? AND target=? AND state='draft' AND edit_of IS NULL "
                           "ORDER BY updated DESC LIMIT 1", (c.uid, chid))
-    rows = [[B("✍️ 새 글", f"m:chn:{chid}"), B(f"🗓️ 예약 글 ({sched})", f"m:sc:{chid}")],
-            [B("📝 쓰던 글 이어서", composer_panel.cp(draft["id"]))] if draft else [],
-            [B("📰 최근 글 (✏️ 수정)", f"m:chp:{chid}"), B("🙋 가입 신청" + (f" ({reqs})" if reqs else ""), f"m:chj:{chid}")],
-            [B("📈 구독자 추이", f"m:cht:{chid}:7"), B("🔗 연결된 방", f"m:chr:{chid}")],
-            [B("🔧 헬퍼 상태", f"m:chh:{chid}")], [B("🔄 새로고침", f"m:ch:{chid}"), B("⬅️ 채널 목록", "m:chl")]]
+    # 그룹방처럼 큰 버튼 4개만 (2027-01-01 오너 '채널도 너무 복잡'): 새 글·예약은 그룹방과 같은 한 단계씩 묻는 마법사,
+    # 가입 신청·구독자 추이·연결된 방·헬퍼·고급 편집기(반응 버튼·자동삭제)는 ⚙️ 더 보기로
+    if reqs:
+        lines.append(f"🙋 가입 신청 {reqs}건 기다리는 중 → ⚙️ 더 보기")
+    rows = [[B("✍️ 새 글 올리기", f"m:scn:{chid}:post")],
+            [B(f"🗓️ 예약공지 ({sched})", f"m:sc:{chid}")],
+            [B("📰 올린 글 고치기", f"m:chp:{chid}")],
+            [B("📝 쓰던 글 이어서", composer_panel.cp(draft["id"]))] if draft else [],   # 고급 편집기에서 쓰다 만 글만
+            [B("⚙️ 더 보기" + (f" (🙋 {reqs})" if reqs else ""), f"m:chm:{chid}")],
+            [B("⬅️ 채널 목록", "m:chl")]]
+    return Screen("\n".join(lines), _kb(rows))
+
+
+async def s_more(c: PanelCtx, ch) -> Screen:
+    """⚙️ 더 보기 — 자주 안 쓰는 것들 (예전 허브에 한꺼번에 있던 버튼)."""
+    chid, db = ch["chat_id"], c.svc.db
+    reqs = (await db._one("SELECT COUNT(*) AS n FROM channel_joinreqs WHERE chat_id=?", (chid,)))["n"]
+    old = (await db._one("SELECT COUNT(*) AS n FROM channel_sched WHERE chat_id=?", (chid,)))["n"]
+    lines = [f"⚙️ <b>더 보기</b> — {esc(ch['title'])}",
+             "🛠 <b>고급 편집기</b>: 👍 반응 버튼·자동삭제·링크 미리보기·버튼 색 틀까지 한 화면에서 (익숙한 분용)"]
+    rows = [[B("🙋 가입 신청" + (f" ({reqs})" if reqs else ""), f"m:chj:{chid}"), B("📈 구독자 추이", f"m:cht:{chid}:7")],
+            [B("🔗 연결된 방", f"m:chr:{chid}"), B("🔧 헬퍼 상태", f"m:chh:{chid}")],
+            [B("🛠 고급 편집기", f"m:chn:{chid}")],
+            [B(f"📝 한 번 예약 글 ({old})", f"m:chs:{chid}")] if old else [],
+            [B("⬅️ 채널", f"m:ch:{chid}")]]
     return Screen("\n".join(lines), _kb(rows))
 
 
@@ -173,9 +193,19 @@ async def s_posts(c: PanelCtx, ch) -> Screen:
         lines.append(f"{i}. {fmt_time(r['ts'], c.svc.cfg.tz)} {esc(r['text'][:40]) or '(사진·영상)'}"
                      + (f" · 👁 {v:,}" if isinstance(v, int) else ""))
         kb.append(B(f"✏️ {i}", f"m:chpe:{chid}:{r['msg_id']}"))
-    if not rows:
+    # ✍️ 새 글 마법사로 올린 글 (한 번짜리 예약공지) — 항목 화면에서 ✏️ 수정 → 📤 지금 바로 = 옛 글 지우고 새로 올림
+    posted = await c.svc.db._all("SELECT id, title, text, fmt, last_sent FROM schedules WHERE chat_id=? AND kind='once' "
+                                 "AND action='post' AND last_msg_id IS NOT NULL ORDER BY last_sent DESC LIMIT 10", (chid,))
+    wiz = []
+    if posted:
+        lines.append("\n✍️ <b>새 글 마법사로 올린 글</b> (누르면 ✏️ 수정 → 📤 지금 바로 = 옛 글 지우고 고친 글로)")
+        for r in posted:
+            name = (html_plain(r["title"] or "") or html_plain(r["text"] or "")).replace("\n", " ")
+            lines.append(f"#{r['id']} {fmt_time(r['last_sent'], c.svc.cfg.tz)} {esc(name[:40]) or '(사진·영상)'}")
+            wiz.append(B(f"✏️ #{r['id']}", f"m:sci:{chid}:{r['id']}"))
+    if not rows and not posted:
         lines.append("\n아직 소담으로 올린 글이 없어요.")
-    return Screen("\n".join(lines), _kb(menu._chunks(kb, 5) + [_hub(chid)]))
+    return Screen("\n".join(lines), _kb(menu._chunks(kb, 5) + menu._chunks(wiz, 4) + [_hub(chid)]))
 
 
 async def s_post_edit(c: PanelCtx, ch) -> Screen:
@@ -350,7 +380,7 @@ for _code, _route in {
     "chp": _r(s_posts), "chpe": _r(s_post_edit),
     "chj": _r(s_join), "chjm": _r(s_join_mode, True), "chja": _r(s_join_decide, True),
     "cht": _r(s_trend), "chr": _r(s_room), "chrl": _r(s_room_link, True), "chrn": _r(s_room_notify, True),
-    "chh": _r(s_helper),
+    "chh": _r(s_helper), "chm": _r(s_more),
 }.items():
     menu.register_route(_code, _route)
 menu.register_main(20, "chl", "📢 내 채널", channel.visible)
