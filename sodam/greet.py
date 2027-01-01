@@ -271,8 +271,13 @@ def button_rows(s: dict, icons: bool = True) -> list[list[InlineKeyboardButton]]
     """버튼 앞 프리미엄 이모지(icon_custom_emoji_id)는 PTB 21 이 모르는 칸 → api_kwargs 로 그대로 실림 (brand.py 와 같은 방식).
     봇 주인이 프리미엄이 아니면 텔레그램이 거절 → send_greeting 이 icons=False 로 다시 보냄.
     같은줄(clean_buttons 5번째)=True 면 앞 버튼과 한 줄에 → 사진처럼 자유 배치(1열·2열 섞기, 2026-11-12 오너)."""
+    return rows_for(s.get("greet_buttons"), icons)
+
+
+def rows_for(value: Any, icons: bool = True) -> list[list[InlineKeyboardButton]]:
+    """저장된 버튼 값(입장 greet_buttons·퇴장 farewell_buttons 공통) → 인라인 버튼 줄."""
     out: list[list[InlineKeyboardButton]] = []
-    for t, u, icon, style, same in clean_buttons(s.get("greet_buttons")):
+    for t, u, icon, style, same in clean_buttons(value):
         extra = {"icon_custom_emoji_id": icon} if icons and icon else None
         btn = InlineKeyboardButton(t, url=u, style=style or None, api_kwargs=extra)
         if same and out:
@@ -280,6 +285,66 @@ def button_rows(s: dict, icons: bool = True) -> list[list[InlineKeyboardButton]]
         else:
             out.append([btn])
     return out
+
+
+async def send_buttons(make, value: Any, extra_rows: list | None = None):
+    """make(reply_markup) 로 보냄 — 버튼 앞 프리미엄 이모지를 텔레그램이 거절하면(봇 주인 프리미엄 아님) 이모지 빼고 한 번 다시.
+    입장 인사·퇴장 인사 공통 (예전 퇴장 인사는 거절되면 인사가 통째로 안 나갔음, 2027-01-01)."""
+    has_icon = any(icon for _, _, icon, _, _ in clean_buttons(value))
+    extra = extra_rows or []
+
+    def kb(use_icons: bool):
+        rows = rows_for(value, icons=use_icons) + extra
+        return InlineKeyboardMarkup(rows) if rows else None
+
+    tries = (True, False) if has_icon and not _icons_off[0] else (False,) if has_icon else (True,)
+    for use in tries:
+        try:
+            return await send_retry(lambda: make(kb(use)))
+        except BadRequest as e:
+            if has_icon and use and _ICON_REFUSED.search(str(e)):
+                log.info("button emoji refused (%s) — 이모지 빼고 다시", e)
+                _icons_off[0] = True
+                continue
+            raise
+
+
+CLEAR_WORDS = {"없음", "비우기", "전부 삭제", "다 지워", "초기화"}
+
+
+def add_buttons(existing: Any, raw: str, entities=None) -> tuple[list[list] | None, int, str | None]:
+    """예약공지 마법사처럼 보낼 때마다 쌓기: (새 전체 목록, 이번에 더한 수, 오류문).
+    '없음'·'비우기' 면 빈 목록(더한 수 0). 새로 보낸 첫 줄은 늘 새 줄에서 시작 (parse_buttons 가 첫 조각을 same=False 로)."""
+    if (raw or "").strip() in CLEAR_WORDS:
+        return [], 0, None
+    new, err = parse_buttons(raw, entities)
+    if err:
+        return None, 0, err
+    kept = [list(b) for b in (existing if isinstance(existing, list) else []) if b]
+    if len(clean_buttons(kept)) + len(new) > MAX_BUTTONS:
+        return None, 0, (f"URL 버튼은 최대 {MAX_BUTTONS}개예요. (지금 {len(clean_buttons(kept))}개 + 보낸 것 {len(new)}개) "
+                         "— 비우려면 <code>비우기</code>")
+    return kept + new, len(new), None
+
+
+def button_lines(value: Any) -> list[str]:
+    """화면에 보여 줄 버튼 목록 줄 (↳ = 앞 버튼과 같은 줄, 색·✨ 프리미엄 이모지 표시)."""
+    color = {"primary": "🔵 ", "success": "🟢 ", "danger": "🔴 "}
+    return [f"{i}. {'↳ ' if same else ''}{color.get(style, '')}{'✨ ' if icon else ''}{esc(t)} → <code>{esc(u)}</code>"
+            for i, (t, u, icon, style, same) in enumerate(clean_buttons(value), 1)]
+
+
+BUTTON_HELP = (
+    "<code>공지 채널 - https://t.me/sodam_notice</code>\n"
+    "• 한 줄에 하나씩, 한 번에 여러 줄도 돼요\n"
+    "• <b>한 개씩 따로 보내도 쌓여요</b> (보낼 때마다 뒤에 추가 — 다 됐으면 <code>✅ 다 넣었어요</code>)\n"
+    "• ↔️ <b>한 줄에 2개·3개</b>는 <code>|</code> 로: <code>렛츠벳 - 주소 | 벳더블유 - 주소 | 문의 - 주소</code>\n"
+    "• 🎨 색: 버튼 글자 맨 앞에 🔵 파랑 · 🟢 초록 · 🔴 빨강 (예: <code>🔵 문의 - https://t.me/아이디</code>, "
+    "<code>|</code> 뒤 버튼마다 따로 돼요)\n"
+    "• ✨ 버튼 글자 맨 앞에 <b>프리미엄(움직이는) 이모지</b>를 붙이면 버튼 앞 아이콘으로 달려요\n"
+    f"• 주소는 <code>https://</code>·<code>http://</code>·<code>tg://</code>, 버튼 글자는 {MAX_BUTTON_TEXT}자까지, "
+    f"전부 {MAX_BUTTONS}개까지\n"
+    "• 다 지우고 새로 하려면 <code>비우기</code>")
 
 
 def with_names(template: str, tag: bool = True) -> str:
@@ -409,24 +474,9 @@ async def send_greeting(bot: Bot, chat_id: int, s: dict, text_html: str,
     미디어는 mediastore 로 — 봇이 바뀌어 file_id 가 안 먹으면 보관 원본으로 다시 올림."""
     rp = ReplyParameters(reply_to, allow_sending_without_reply=True) if reply_to else None
     extra = extra_rows or []
-    has_icon = any(icon for _, _, icon, _, _ in clean_buttons(s.get("greet_buttons")))
-
-    def kb(use_icons: bool):
-        rows = button_rows(s, icons=use_icons) + extra
-        return InlineKeyboardMarkup(rows) if rows else None
-
     async def kb_send(make):
-        """버튼(reply_markup)을 단 전송. 프리미엄 이모지를 텔레그램이 거절하면 이모지 빼고 한 번 다시."""
-        tries = (True, False) if has_icon and not _icons_off[0] else (False,) if has_icon else (True,)
-        for use in tries:
-            try:
-                return await send_retry(lambda: make(kb(use)))
-            except BadRequest as e:
-                if has_icon and use and _ICON_REFUSED.search(str(e)):
-                    log.info("greet button emoji refused (%s) — 이모지 빼고 다시", e)
-                    _icons_off[0] = True
-                    continue
-                raise
+        """버튼(reply_markup)을 단 전송. 프리미엄 이모지를 텔레그램이 거절하면 이모지 빼고 한 번 다시 (send_buttons)."""
+        return await send_buttons(make, s.get("greet_buttons"), extra)
 
     media = media_of(s)
     db = db if db is not None else persist.db_of(bot)
